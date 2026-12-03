@@ -163,7 +163,7 @@
               ⚠️ OPERATOR HARAP SEGERA TURUN KE LAPANGAN (LINE BAGGING 01)!
             </h2>
             <p class="text-xs sm:text-sm text-red-100 mt-1 leading-relaxed">
-              Corong sampling terindikasi <strong>MACET / TERSUMBAT</strong>! Segera turun ke lapangan untuk membersihkan sumbatan pakan pada corong sensor, lalu tekan tombol <strong>RESET MANUAL</strong> di panel alat atau tombol di samping.
+              Corong sampling terindikasi <strong>MACET / TERSUMBAT</strong>! Segera turun ke lapangan untuk membersihkan sumbatan pakan pada corong sensor, lalu tekan singkat tombol fisik <strong>MUTE</strong> di panel alat atau tombol di samping.
             </p>
           </div>
         </div>
@@ -512,27 +512,38 @@
 
     </section>
 
-    <!-- BOTTOM INTERACTIVE SIMULATION SANDBOX PANEL -->
-    <section class="rounded-2xl border border-dashed border-amber-500/40 bg-amber-500/5 p-4 sm:p-5 flex flex-col lg:flex-row items-center justify-between gap-4">
-      <div class="flex items-start sm:items-center gap-3">
-        <span class="px-2.5 py-1 bg-amber-500/20 border border-amber-500/30 text-amber-400 rounded-lg text-xs font-bold uppercase tracking-wider shrink-0">
-          Mode Simulasi
-        </span>
+    <!-- BOTTOM INTERACTIVE SIMULATION SANDBOX PANEL (TERSEMBUNYI SECARA DEFAULT AGAR AMAN SAAT OPERASIONAL) -->
+    <section class="rounded-2xl border border-dashed border-amber-500/35 bg-amber-500/5 p-3.5 sm:p-4 space-y-3">
+      <div class="flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5">
+          <span class="px-2.5 py-1 bg-amber-500/15 border border-amber-500/30 text-amber-400 rounded-lg text-[11px] font-bold uppercase tracking-wider shrink-0">
+            Mode Simulasi
+          </span>
+          <span class="text-xs text-slate-400 hidden sm:inline">
+            Disembunyikan saat operasional normal agar tidak terklik secara tidak sengaja
+          </span>
+        </div>
+        <button id="btn-toggle-sim" onclick="toggleSimulationPanel()" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 rounded-xl text-xs font-semibold transition cursor-pointer active:scale-95">
+          Tampilkan Mode Simulasi
+        </button>
+      </div>
+
+      <div id="sim-panel-content" class="hidden pt-3 border-t border-amber-500/20 flex-col lg:flex-row items-center justify-between gap-4">
         <p class="text-xs text-slate-300 leading-relaxed">
           Uji alur siklus 100 karung, pembagian 3 shift otomatis, dan jendela deteksi sensor 3.0 detik secara interaktif.
         </p>
-      </div>
 
-      <div class="flex flex-wrap items-center gap-2.5 w-full lg:w-auto justify-end">
-        <button id="btn-sim-trigger" onclick="startSimulationCycle()" class="flex-1 sm:flex-none px-4 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold shadow-lg shadow-blue-600/20 transition cursor-pointer active:scale-95">
-          ▶ Trigger Mesin (100 Karung)
-        </button>
-        <button id="btn-sim-pass" onclick="triggerSensorPass()" disabled class="flex-1 sm:flex-none px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold shadow-lg shadow-emerald-600/20 transition cursor-pointer active:scale-95">
-          ✓ Pakan Lewat (Sukses)
-        </button>
-        <button id="btn-sim-fail" onclick="triggerImmediateFail()" class="flex-1 sm:flex-none px-4 py-2.5 bg-red-600/90 hover:bg-red-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold shadow-lg shadow-red-600/20 transition cursor-pointer active:scale-95">
-          ✕ Simulasi Macet (Gagal)
-        </button>
+        <div class="flex flex-wrap items-center gap-2.5 w-full lg:w-auto justify-end">
+          <button id="btn-sim-trigger" onclick="startSimulationCycle()" class="flex-1 sm:flex-none px-4 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold shadow-lg shadow-blue-600/20 transition cursor-pointer active:scale-95">
+            ▶ Trigger Mesin (100 Karung)
+          </button>
+          <button id="btn-sim-pass" onclick="triggerSensorPass()" disabled class="flex-1 sm:flex-none px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold shadow-lg shadow-emerald-600/20 transition cursor-pointer active:scale-95">
+            ✓ Pakan Lewat (Sukses)
+          </button>
+          <button id="btn-sim-fail" onclick="triggerImmediateFail()" class="flex-1 sm:flex-none px-4 py-2.5 bg-red-600/90 hover:bg-red-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold shadow-lg shadow-red-600/20 transition cursor-pointer active:scale-95">
+            ✕ Simulasi Macet (Gagal)
+          </button>
+        </div>
       </div>
     </section>
 
@@ -567,7 +578,7 @@
           <div class="font-extrabold text-amber-300 uppercase tracking-wide mb-1">📋 Instruksi Tindakan Operator:</div>
           <div>1. <strong>Segera turun ke lapangan</strong> (Area Mesin Line Bagging 01).</div>
           <div>2. Periksa dan bersihkan sumbatan pakan/pelet pada jalur corong sensor proximity.</div>
-          <div>3. Tekan tombol fisik <strong>RESET MANUAL</strong> pada box panel ESP32 (atau tombol Matikan Alarm di bawah) untuk mematikan Sirine/Buzzer 24V.</div>
+          <div>3. Tekan singkat tombol fisik <strong>MUTE</strong> pada box panel ESP32 (atau tombol Matikan Alarm di bawah) untuk mematikan Sirine/Buzzer 24V tanpa mereset counter.</div>
         </div>
       </div>
       <div class="flex flex-wrap justify-end gap-3">
@@ -1518,6 +1529,57 @@
             return;
           }
 
+          // Sinkronisasi otomatis data yang tercatat saat ESP32 sempat offline
+          if (upperStatus.includes('SYNC')) {
+            const curB = inBerhasil !== null ? inBerhasil : (lastRawEspBerhasil || 0);
+            const curG = inGagal !== null ? inGagal : (lastRawEspGagal || 0);
+            let syncDeltaB = 0;
+            let syncDeltaG = 0;
+
+            if (lastRawEspBerhasil === null) {
+              syncDeltaB = Math.max(0, curB - (Number(shiftsData[activeShiftName].berhasil) || 0));
+              syncDeltaG = Math.max(0, curG - (Number(shiftsData[activeShiftName].gagal) || 0));
+            } else {
+              syncDeltaB = Math.max(0, curB - lastRawEspBerhasil);
+              syncDeltaG = Math.max(0, curG - (lastRawEspGagal || 0));
+            }
+
+            lastRawEspBerhasil = curB;
+            lastRawEspGagal = curG;
+
+            if ('gagal_beruntun' in payload) {
+              gagalBeruntun = Number(payload.gagal_beruntun) || 0;
+            }
+
+            if (syncDeltaB > 0) shiftsData[activeShiftName].berhasil += syncDeltaB;
+            if (syncDeltaG > 0) shiftsData[activeShiftName].gagal += syncDeltaG;
+            syncTotalsFromShifts();
+
+            if (syncDeltaB > 0 || syncDeltaG > 0) {
+              const parts = [];
+              if (syncDeltaB > 0) parts.push(`+${syncDeltaB} Berhasil`);
+              if (syncDeltaG > 0) parts.push(`+${syncDeltaG} Gagal`);
+              const summaryText = parts.join(', ');
+              addLogEntry(syncDeltaG === 0, '0.00', `Sync Offline (${summaryText})`, activeShiftName);
+              showToast(`[${activeShiftName}] Sinkronisasi data offline ESP32: ${summaryText}`, 'info');
+            }
+
+            if (gagalBeruntun >= BATAS_GAGAL_ALARM) {
+              const alarmLabel = `ALARM 24V AKTIF: ${gagalBeruntun}x GAGAL BERTURUT-TURUT — CORONG MACET!`;
+              lastBackendStatus = alarmLabel;
+              setStatusBanner('FAIL', alarmLabel);
+              updateConsecutiveAlarmUI(gagalBeruntun, alarmLabel);
+            } else {
+              lastBackendStatus = 'STANDBY — MENUNGGU KELIPATAN 100';
+              setStatusBanner('STANDBY', lastBackendStatus);
+              updateConsecutiveAlarmUI(gagalBeruntun, lastBackendStatus);
+            }
+
+            refreshUI();
+            saveLocalStateCache();
+            return;
+          }
+
           if (['STANDBY', 'STANDBY — MENUNGGU KELIPATAN 100'].includes(upperStatus)) {
             if ('gagal_beruntun' in payload) {
               gagalBeruntun = Number(payload.gagal_beruntun) || 0;
@@ -1747,6 +1809,22 @@
     }
 
     // ================= SIMULATION SANDBOX CONTROLS =================
+    function toggleSimulationPanel() {
+      const content = document.getElementById('sim-panel-content');
+      const btn = document.getElementById('btn-toggle-sim');
+      if (!content || !btn) return;
+      const isHidden = content.classList.contains('hidden');
+      if (isHidden) {
+        content.classList.remove('hidden');
+        content.classList.add('flex');
+        btn.innerText = 'Sembunyikan Mode Simulasi';
+      } else {
+        content.classList.add('hidden');
+        content.classList.remove('flex');
+        btn.innerText = 'Tampilkan Mode Simulasi';
+      }
+    }
+
     function startSimulationCycle(forceTimeoutFail = false) {
       if (isValidating) return;
       stopBackendValidationAnimation();

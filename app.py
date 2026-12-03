@@ -359,6 +359,56 @@ def on_message(client, userdata, msg):
                 print(f"[MQTT RESET] Status '{raw_status}' diterima, kembali STANDBY (rekap 3 shift harian tetap utuh).")
                 return
 
+            # 4c. Sinkronisasi otomatis data yang sempat tercatat saat ESP32 offline
+            if "SYNC" in upper_status:
+                cur_b = in_berhasil if in_berhasil is not None else (last_raw_berhasil or 0)
+                cur_g = in_gagal if in_gagal is not None else (last_raw_gagal or 0)
+                if last_raw_berhasil is None:
+                    sync_db = max(0, cur_b - int(data_state["shifts"][shift_aktif]["berhasil"]))
+                    sync_dg = max(0, cur_g - int(data_state["shifts"][shift_aktif]["gagal"]))
+                else:
+                    sync_db = max(0, cur_b - last_raw_berhasil)
+                    sync_dg = max(0, cur_g - (last_raw_gagal or 0))
+
+                last_raw_berhasil = cur_b
+                last_raw_gagal = cur_g
+                if "gagal_beruntun" in payload:
+                    data_state["gagal_beruntun"] = int(payload["gagal_beruntun"])
+
+                if sync_db > 0:
+                    data_state["shifts"][shift_aktif]["berhasil"] += sync_db
+                if sync_dg > 0:
+                    data_state["shifts"][shift_aktif]["gagal"] += sync_dg
+                sync_totals_from_shifts()
+
+                if sync_db > 0 or sync_dg > 0:
+                    cycle_num = data_state["berhasil"] + data_state["gagal"]
+                    siklus_label = f"#{cycle_num} ({cycle_num * 100} Karung)"
+                    parts = []
+                    if sync_db > 0:
+                        parts.append(f"+{sync_db} Berhasil")
+                    if sync_dg > 0:
+                        parts.append(f"+{sync_dg} Gagal")
+                    summary = ", ".join(parts)
+                    data_state["logs"].insert(0, {
+                        "waktu": waktu_sekarang,
+                        "shift": shift_aktif,
+                        "siklus": siklus_label,
+                        "respon": f"Sync Offline ({summary})",
+                        "status": "GAGAL / MACET" if (sync_dg > 0 and sync_db == 0) else "BERHASIL"
+                    })
+                    if len(data_state["logs"]) > MAX_LOGS:
+                        data_state["logs"] = data_state["logs"][:MAX_LOGS]
+                    print(f"[MQTT SYNC OFFLINE] [{shift_aktif}] {summary}")
+
+                if data_state["gagal_beruntun"] >= BATAS_GAGAL_ALARM:
+                    data_state["status"] = f"ALARM 24V AKTIF: {data_state['gagal_beruntun']}x GAGAL BERTURUT-TURUT — CORONG MACET!"
+                else:
+                    data_state["status"] = "STANDBY — MENUNGGU KELIPATAN 100"
+
+                save_state_cache()
+                return
+
             # Jika ESP32 mengirim status STANDBY biasa, jangan reset gagal_beruntun yang sudah tercatat
             if upper_status in ["STANDBY", "STANDBY — MENUNGGU KELIPATAN 100"]:
                 if data_state["gagal_beruntun"] < BATAS_GAGAL_ALARM:

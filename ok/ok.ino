@@ -95,6 +95,7 @@ WiFiClientSecure espClient;
 PubSubClient client(espClient);
 Preferences prefs;
 int statusKoneksiTerakhir = -1; // -1=init, 0=WiFi putus (Merah), 1=WiFi OK/MQTT putus (Kuning), 2=Online penuh (Hijau)
+bool perluSinkronOffline = false; // Menandai ada data counter yang terjadi saat WiFi/MQTT putus
 
 // Deklarasi fungsi yang dipanggil di callback
 void setAlarm(bool aktif);
@@ -112,6 +113,7 @@ void simpanCounterNVS() {
   prefs.putInt("gagal", counterGagal);
   prefs.putInt("beruntun", gagalBeruntun);
   prefs.putString("shift", shiftAktif);
+  prefs.putBool("pending", perluSinkronOffline);
   prefs.end();
 }
 
@@ -121,6 +123,7 @@ void muatCounterNVS() {
   int savedGagal = prefs.getInt("gagal", 0);
   int savedBeruntun = prefs.getInt("beruntun", 0);
   String savedShift = prefs.getString("shift", "");
+  bool savedPending = prefs.getBool("pending", false);
   prefs.end();
 
   // Jika ESP32 menyala kembali di shift yang berbeda setelah mati lampu, mulai dari 0 untuk shift baru
@@ -128,17 +131,19 @@ void muatCounterNVS() {
     counterBerhasil = 0;
     counterGagal = 0;
     gagalBeruntun = 0;
+    perluSinkronOffline = false;
     simpanCounterNVS();
     Serial.println("[NVS] Shift berubah selama mati lampu -> Counter dimulai dari 0 untuk " + shiftAktif);
   } else {
     counterBerhasil = savedBerhasil;
     counterGagal = savedGagal;
     gagalBeruntun = savedBeruntun;
+    perluSinkronOffline = savedPending;
     if (!waktuTersinkron && savedShift.length() > 0) {
       shiftAktif = savedShift;
     }
-    Serial.printf("[NVS] Data dipulihkan: Berhasil=%d, Gagal=%d, Beruntun=%d, Shift=%s\n",
-                  counterBerhasil, counterGagal, gagalBeruntun, shiftAktif.c_str());
+    Serial.printf("[NVS] Data dipulihkan: Berhasil=%d, Gagal=%d, Beruntun=%d, Shift=%s, PendingSync=%d\n",
+                  counterBerhasil, counterGagal, gagalBeruntun, shiftAktif.c_str(), perluSinkronOffline ? 1 : 0);
   }
 }
 
@@ -201,10 +206,24 @@ void kirimEventSiklus(String statusTeks) {
                          ",\"status\":\"" + statusTeks + "\"" +
                          ",\"heartbeat\":false}";
 
-    client.publish(mqtt_topic, jsonPayload.c_str());
-    Serial.println("[MQTT EVENT] " + jsonPayload);
-    lastHeartbeatTime = millis();
+    bool ok = client.publish(mqtt_topic, jsonPayload.c_str());
+    if (ok) {
+      Serial.println("[MQTT EVENT] " + jsonPayload);
+      lastHeartbeatTime = millis();
+      if (perluSinkronOffline) {
+        perluSinkronOffline = false;
+        simpanCounterNVS();
+      }
+      return;
+    }
   }
+
+  // Jika sedang offline / gagal kirim, tandai agar otomatis disinkronkan begitu terhubung lagi
+  if (!perluSinkronOffline) {
+    perluSinkronOffline = true;
+    simpanCounterNVS();
+  }
+  Serial.println("[MQTT OFFLINE] Data disimpan lokal & akan otomatis dikirim saat terhubung kembali.");
 }
 
 // ================= AKSI MUTE & RESET PENUH =================
@@ -287,7 +306,12 @@ void handleMQTT() {
         client.subscribe(mqtt_cmd_topic);
         Serial.print("[MQTT SUB] ");
         Serial.println(mqtt_cmd_topic);
-        kirimHeartbeat();
+        if (perluSinkronOffline) {
+          Serial.println("[MQTT SYNC] Mengirim otomatis data yang tercatat saat offline...");
+          kirimEventSiklus("SYNC OFFLINE");
+        } else {
+          kirimHeartbeat();
+        }
       } else {
         Serial.print(" Gagal, rc=");
         Serial.println(client.state());
