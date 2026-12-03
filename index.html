@@ -289,7 +289,7 @@
             <span>Rekapitulasi Performa 3 Shift Kerja (WIB)</span>
           </h3>
           <p class="text-xs text-slate-400 mt-0.5">
-            Pemisahan otomatis statistik sampling Berhasil, Gagal, dan Keandalan berdasarkan jam operasional pabrik
+            Total KPI atas menampilkan gabungan Shift 1 + Shift 2 + Shift 3 dalam 1 hari operasional (auto-reset harian pukul 07:00 WIB)
           </p>
         </div>
         <div class="flex items-center gap-2 text-xs font-mono">
@@ -641,6 +641,7 @@
     let activeShiftName = 'Shift 1';
     let activeShiftHours = '07:00 - 15:00 WIB';
     let espShiftSyncedAt = 0;
+    let currentOperationalDay = getOperationalDayKeyWIB();
     let logs = [];
     let lastLogsSignature = '';
     let lastBackendStatus = '';
@@ -654,7 +655,63 @@
     const MAX_LOGS = 100;
     const BATAS_GAGAL_ALARM = 2;
 
-    // ================= PENENTUAN SHIFT AKTIF OTOMATIS (WIB / ASIA/JAKARTA) =================
+    // ================= PENENTUAN SHIFT & HARI OPERASIONAL OTOMATIS (WIB / ASIA/JAKARTA) =================
+    function getOperationalDayKeyWIB() {
+      // Hari operasional 3-shift dimulai 07:00 WIB (UTC+7 -> dikurangi 7 jam = tanggal UTC).
+      // Shift 3 (23:00-07:00) tetap masuk hari operasional yang sama; reset harian tepat pukul 07:00 WIB.
+      return new Date().toISOString().slice(0, 10);
+    }
+
+    function syncTotalsFromShifts() {
+      countBerhasil = ['Shift 1', 'Shift 2', 'Shift 3'].reduce(
+        (sum, k) => sum + (Number(shiftsData[k] && shiftsData[k].berhasil) || 0), 0
+      );
+      countGagal = ['Shift 1', 'Shift 2', 'Shift 3'].reduce(
+        (sum, k) => sum + (Number(shiftsData[k] && shiftsData[k].gagal) || 0), 0
+      );
+    }
+
+    function checkAndApplyDailyReset(silent = false) {
+      const todayOpDay = getOperationalDayKeyWIB();
+      if (currentOperationalDay === todayOpDay) return false;
+
+      currentOperationalDay = todayOpDay;
+      stopBackendValidationAnimation();
+      if (validationInterval) clearInterval(validationInterval);
+      if (resetTimeoutId) clearTimeout(resetTimeoutId);
+      isValidating = false;
+
+      shiftsData = createEmptyShifts();
+      syncTotalsFromShifts();
+      gagalBeruntun = 0;
+      lastRawEspBerhasil = 0;
+      lastRawEspGagal = 0;
+      espShiftSyncedAt = 0;
+      logs = [];
+      lastLogsSignature = JSON.stringify([]);
+      lastBackendStatus = 'STANDBY — MENUNGGU KELIPATAN 100';
+
+      const shiftInfo = detectCurrentShiftWIB();
+      activeShiftName = shiftInfo.name;
+      activeShiftHours = shiftInfo.hours;
+
+      saveLocalStateCache();
+
+      const barEl = document.getElementById('validation-bar');
+      const timerEl = document.getElementById('timer-countdown');
+      if (barEl) barEl.style.width = '0%';
+      if (timerEl) timerEl.innerText = '0.0s / 3.0s';
+      setStatusBanner('STANDBY', lastBackendStatus);
+      updateConsecutiveAlarmUI(0, lastBackendStatus);
+      renderLogTable();
+      refreshUI();
+
+      if (!silent) {
+        showToast('Auto-reset harian (07:00 WIB) — Hari operasional baru dimulai.', 'info');
+      }
+      return true;
+    }
+
     function getWibDateParts() {
       const now = new Date();
       try {
@@ -704,7 +761,9 @@
     // ================= SIMPAN & MUAT CACHE LOCALSTORAGE (UNTUK VERCEL / SERVERLESS) =================
     function saveLocalStateCache() {
       try {
+        syncTotalsFromShifts();
         const payload = {
+          operational_day: currentOperationalDay,
           berhasil: countBerhasil,
           gagal: countGagal,
           gagal_beruntun: gagalBeruntun,
@@ -717,12 +776,24 @@
 
     function loadLocalStateCache() {
       try {
+        const todayOpDay = getOperationalDayKeyWIB();
+        currentOperationalDay = todayOpDay;
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return;
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== 'object') return;
-        countBerhasil = Number(parsed.berhasil) || 0;
-        countGagal = Number(parsed.gagal) || 0;
+
+        // Jika cache berasal dari hari operasional kemarin (< 07:00 WIB hari ini), mulai bersih
+        if (parsed.operational_day && parsed.operational_day !== todayOpDay) {
+          shiftsData = createEmptyShifts();
+          syncTotalsFromShifts();
+          gagalBeruntun = 0;
+          logs = [];
+          lastLogsSignature = JSON.stringify([]);
+          saveLocalStateCache();
+          return;
+        }
+
         gagalBeruntun = Number(parsed.gagal_beruntun) || 0;
         if (parsed.shifts && typeof parsed.shifts === 'object') {
           ['Shift 1', 'Shift 2', 'Shift 3'].forEach(k => {
@@ -732,6 +803,7 @@
             }
           });
         }
+        syncTotalsFromShifts();
         if (Array.isArray(parsed.logs)) {
           logs = parsed.logs.slice(0, MAX_LOGS);
           lastLogsSignature = JSON.stringify(logs);
@@ -780,6 +852,9 @@
       const { timeStr, dateStr } = getWibDateParts();
       document.getElementById('live-clock').innerText = timeStr + ' WIB';
       document.getElementById('live-date').innerText = dateStr;
+
+      // Cek pergantian hari operasional pukul 07:00 WIB (auto-reset harian)
+      checkAndApplyDailyReset(false);
 
       if (!espShiftSyncedAt || (Date.now() - espShiftSyncedAt > 60000)) {
         const shiftInfo = detectCurrentShiftWIB();
@@ -1012,6 +1087,7 @@
 
     // ================= REFRESH KPI METRICS, SHIFT CARDS & CHART =================
     function refreshUI() {
+      syncTotalsFromShifts();
       const total = countBerhasil + countGagal;
       const rate = total > 0 ? ((countBerhasil / total) * 100).toFixed(1) : "0.0";
 
@@ -1333,22 +1409,28 @@
           try {
             const retainedPayload = JSON.parse(rawText);
             if (retainedPayload && typeof retainedPayload === 'object') {
+              checkAndApplyDailyReset(true);
+              const sInfo = normalizeShiftFromPayload(retainedPayload.shift);
+              if ('shift' in retainedPayload) {
+                activeShiftName = sInfo.name;
+                activeShiftHours = sInfo.hours;
+              }
               if ('berhasil' in retainedPayload && lastRawEspBerhasil === null) {
                 lastRawEspBerhasil = Number(retainedPayload.berhasil) || 0;
-                if (countBerhasil === 0) countBerhasil = lastRawEspBerhasil;
+                if (countBerhasil === 0 && shiftsData[sInfo.name].berhasil === 0) {
+                  shiftsData[sInfo.name].berhasil = lastRawEspBerhasil;
+                }
               }
               if ('gagal' in retainedPayload && lastRawEspGagal === null) {
                 lastRawEspGagal = Number(retainedPayload.gagal) || 0;
-                if (countGagal === 0) countGagal = lastRawEspGagal;
+                if (countGagal === 0 && shiftsData[sInfo.name].gagal === 0) {
+                  shiftsData[sInfo.name].gagal = lastRawEspGagal;
+                }
               }
               if ('gagal_beruntun' in retainedPayload) {
                 gagalBeruntun = Number(retainedPayload.gagal_beruntun) || 0;
               }
-              if ('shift' in retainedPayload) {
-                const sInfo = normalizeShiftFromPayload(retainedPayload.shift);
-                activeShiftName = sInfo.name;
-                activeShiftHours = sInfo.hours;
-              }
+              syncTotalsFromShifts();
               refreshUI();
               updateConsecutiveAlarmUI(gagalBeruntun, retainedPayload.status || '');
             }
@@ -1370,6 +1452,8 @@
         try {
           const payload = JSON.parse(rawText);
           if (!payload || typeof payload !== 'object') return;
+
+          checkAndApplyDailyReset(false);
 
           const inBerhasil = 'berhasil' in payload ? Number(payload.berhasil) : null;
           const inGagal = 'gagal' in payload ? Number(payload.gagal) : null;
@@ -1405,14 +1489,8 @@
           // Konfirmasi MUTE dari ESP32 (tombol fisik atau respon perintah web)
           if (upperStatus.includes('MUTE')) {
             gagalBeruntun = 0;
-            if (inBerhasil !== null) {
-              lastRawEspBerhasil = inBerhasil;
-              countBerhasil = inBerhasil;
-            }
-            if (inGagal !== null) {
-              lastRawEspGagal = inGagal;
-              countGagal = inGagal;
-            }
+            if (inBerhasil !== null) lastRawEspBerhasil = inBerhasil;
+            if (inGagal !== null) lastRawEspGagal = inGagal;
             stopBackendValidationAnimation();
             lastBackendStatus = 'STANDBY — MENUNGGU KELIPATAN 100';
             setStatusBanner('STANDBY', lastBackendStatus);
@@ -1424,16 +1502,11 @@
             return;
           }
 
+          // Konfirmasi RESET / AUTO RESET SHIFT dari ESP32: reset baseline ESP32 tanpa menghapus rekap 3 shift harian
           if (upperStatus.includes('RESET')) {
             gagalBeruntun = 0;
-            if (inBerhasil !== null) {
-              lastRawEspBerhasil = inBerhasil;
-              if (!upperStatus.includes('SHIFT')) countBerhasil = inBerhasil;
-            }
-            if (inGagal !== null) {
-              lastRawEspGagal = inGagal;
-              if (!upperStatus.includes('SHIFT')) countGagal = inGagal;
-            }
+            if (inBerhasil !== null) lastRawEspBerhasil = inBerhasil;
+            if (inGagal !== null) lastRawEspGagal = inGagal;
             stopBackendValidationAnimation();
             lastBackendStatus = 'STANDBY — MENUNGGU KELIPATAN 100';
             setStatusBanner('STANDBY', lastBackendStatus);
@@ -1475,8 +1548,8 @@
           let deltaG = 0;
 
           if (inBerhasil !== null || inGagal !== null) {
-            const curB = inBerhasil !== null ? inBerhasil : countBerhasil;
-            const curG = inGagal !== null ? inGagal : countGagal;
+            const curB = inBerhasil !== null ? inBerhasil : (lastRawEspBerhasil || 0);
+            const curG = inGagal !== null ? inGagal : (lastRawEspGagal || 0);
 
             if (lastRawEspBerhasil === null) {
               shouldLog = (curB + curG) > 0;
@@ -1493,26 +1566,22 @@
 
             lastRawEspBerhasil = curB;
             lastRawEspGagal = curG;
-            countBerhasil = curB;
-            countGagal = curG;
           } else {
             if (isSuccessEvent) {
-              countBerhasil++;
               shouldLog = true;
               deltaB = 1;
             } else if (isFailEvent) {
-              countGagal++;
               shouldLog = true;
               deltaG = 1;
             }
           }
 
-          const cycleNum = countBerhasil + countGagal;
-
           if (isSuccessEvent) {
             gagalBeruntun = 0;
-            if (shouldLog && cycleNum > 0) {
+            if (shouldLog) {
               shiftsData[activeShiftName].berhasil += Math.max(1, deltaB);
+              syncTotalsFromShifts();
+              const cycleNum = countBerhasil + countGagal;
               refreshUI();
               addLogEntry(true, '0.85', 'Terdeteksi ESP32', activeShiftName);
               animateBackendValidationWindow('OK', 'SAMPLE TERDETEKSI — OK!', cycleNum, 0);
@@ -1525,14 +1594,16 @@
           } else if (isFailEvent) {
             if ('gagal_beruntun' in payload) {
               gagalBeruntun = Number(payload.gagal_beruntun) || 0;
-            } else if (shouldLog && cycleNum > 0) {
+            } else if (shouldLog) {
               gagalBeruntun += 1;
             }
             const failStatus = gagalBeruntun >= BATAS_GAGAL_ALARM
               ? `ALARM 24V AKTIF: ${gagalBeruntun}x GAGAL BERTURUT-TURUT — CORONG MACET!`
               : `GAGAL (${gagalBeruntun}/${BATAS_GAGAL_ALARM}) — TIMEOUT 3.0s`;
-            if (shouldLog && cycleNum > 0) {
+            if (shouldLog) {
               shiftsData[activeShiftName].gagal += Math.max(1, deltaG);
+              syncTotalsFromShifts();
+              const cycleNum = countBerhasil + countGagal;
               refreshUI();
               addLogEntry(false, '3.00', `Timeout (>3.0s) — Gagal Beruntun ${gagalBeruntun}/${BATAS_GAGAL_ALARM}`, activeShiftName);
               animateBackendValidationWindow('FAIL', failStatus, cycleNum, gagalBeruntun);
@@ -1724,20 +1795,21 @@
       document.getElementById('btn-sim-fail').disabled = true;
       const durationSec = Math.max(0.15, elapsedMs / 1000).toFixed(2);
 
+      checkAndApplyDailyReset(false);
       const shiftInfo = detectCurrentShiftWIB();
       activeShiftName = shiftInfo.name;
       activeShiftHours = shiftInfo.hours;
 
       if (isSuccess) {
-        countBerhasil++;
         gagalBeruntun = 0;
         shiftsData[activeShiftName].berhasil++;
+        syncTotalsFromShifts();
         setStatusBanner('OK', 'SAMPLE TERDETEKSI — OK!');
         showToast(`[${activeShiftName}] Siklus #${countBerhasil + countGagal} Berhasil (${durationSec}s)`, 'success');
       } else {
-        countGagal++;
         gagalBeruntun++;
         shiftsData[activeShiftName].gagal++;
+        syncTotalsFromShifts();
         const failBannerText = gagalBeruntun >= BATAS_GAGAL_ALARM
           ? `ALARM 24V AKTIF: ${gagalBeruntun}x GAGAL BERUNTUN — CORONG MACET!`
           : `GAGAL (${gagalBeruntun}/${BATAS_GAGAL_ALARM}) — TIMEOUT 3.0s`;

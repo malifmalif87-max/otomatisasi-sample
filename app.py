@@ -18,6 +18,16 @@ STATE_CACHE_FILE = os.path.join(
 def get_wib_now():
     return datetime.now(WIB_TZ)
 
+def get_operational_day_key(dt=None):
+    """
+    Hari operasional pabrik 3-shift: 07:00 WIB s/d 06:59:59 WIB hari berikutnya.
+    Shift 3 (23:00-07:00) tetap berada di hari operasional yang sama, lalu auto-reset
+    harian berjalan tepat pukul 07:00 WIB saat Shift 1 hari baru dimulai.
+    """
+    if dt is None:
+        dt = get_wib_now()
+    return (dt - timedelta(hours=7)).strftime("%Y-%m-%d")
+
 def get_current_shift_info(dt=None):
     """
     Menentukan Shift kerja berdasarkan jam WIB (Asia/Jakarta):
@@ -43,6 +53,7 @@ def create_empty_shifts():
     }
 
 _init_shift, _init_jam = get_current_shift_info()
+_init_op_day = get_operational_day_key()
 
 # Variabel Global untuk menyimpan state data dashboard secara real-time
 data_state = {
@@ -52,6 +63,7 @@ data_state = {
     "status": "STANDBY — MENUNGGU KELIPATAN 100",
     "koneksi_mqtt": False,
     "esp_online": False,
+    "operational_day": _init_op_day,
     "shift_aktif": _init_shift,
     "jam_shift_aktif": _init_jam,
     "shifts": create_empty_shifts(),
@@ -72,10 +84,21 @@ esp_uses_heartbeat = False
 last_raw_berhasil = None
 last_raw_gagal = None
 
+def sync_totals_from_shifts():
+    """Pastikan 4 KPI utama (berhasil & gagal) selalu total gabungan Shift 1 + Shift 2 + Shift 3."""
+    data_state["berhasil"] = sum(
+        int(data_state["shifts"][s]["berhasil"]) for s in ("Shift 1", "Shift 2", "Shift 3")
+    )
+    data_state["gagal"] = sum(
+        int(data_state["shifts"][s]["gagal"]) for s in ("Shift 1", "Shift 2", "Shift 3")
+    )
+
 def save_state_cache():
     """Simpan state ke file cache lokal/tmp agar tidak mudah hilang antar-request."""
     try:
+        sync_totals_from_shifts()
         cache_payload = {
+            "operational_day": data_state["operational_day"],
             "berhasil": data_state["berhasil"],
             "gagal": data_state["gagal"],
             "gagal_beruntun": data_state["gagal_beruntun"],
@@ -88,15 +111,46 @@ def save_state_cache():
     except Exception:
         pass
 
+def check_and_apply_daily_reset(now_wib=None):
+    """Auto-reset harian tepat jam 07:00 WIB (awal Shift 1 hari operasional baru)."""
+    global last_raw_berhasil, last_raw_gagal, last_esp_shift_sync
+    if now_wib is None:
+        now_wib = get_wib_now()
+    current_day = get_operational_day_key(now_wib)
+    if data_state.get("operational_day") != current_day:
+        shift_aktif, jam_shift = get_current_shift_info(now_wib)
+        data_state["operational_day"] = current_day
+        data_state["berhasil"] = 0
+        data_state["gagal"] = 0
+        data_state["gagal_beruntun"] = 0
+        data_state["status"] = "STANDBY — MENUNGGU KELIPATAN 100"
+        data_state["shift_aktif"] = shift_aktif
+        data_state["jam_shift_aktif"] = jam_shift
+        data_state["shifts"] = create_empty_shifts()
+        data_state["logs"] = []
+        last_raw_berhasil = 0
+        last_raw_gagal = 0
+        last_esp_shift_sync = 0
+        save_state_cache()
+        print(f"[DAILY RESET] Auto-reset harian 07:00 WIB -> Hari operasional baru: {current_day}")
+        return True
+    return False
+
 def load_state_cache():
-    """Muat state dari file cache jika tersedia."""
+    """Muat state dari file cache jika masih pada hari operasional yang sama."""
     try:
+        current_day = get_operational_day_key()
         if os.path.exists(STATE_CACHE_FILE):
             with open(STATE_CACHE_FILE, "r", encoding="utf-8") as f:
                 cached = json.load(f)
             if isinstance(cached, dict):
-                data_state["berhasil"] = int(cached.get("berhasil", 0))
-                data_state["gagal"] = int(cached.get("gagal", 0))
+                cached_day = cached.get("operational_day")
+                if cached_day and cached_day != current_day:
+                    data_state["operational_day"] = current_day
+                    save_state_cache()
+                    print(f"[DAILY RESET] Cache lama ({cached_day}) di-reset untuk hari operasional {current_day}.")
+                    return
+                data_state["operational_day"] = current_day
                 data_state["gagal_beruntun"] = int(cached.get("gagal_beruntun", 0))
                 data_state["status"] = str(cached.get("status", data_state["status"]))
                 if isinstance(cached.get("shifts"), dict):
@@ -104,6 +158,7 @@ def load_state_cache():
                         if s_key in cached["shifts"] and isinstance(cached["shifts"][s_key], dict):
                             data_state["shifts"][s_key]["berhasil"] = int(cached["shifts"][s_key].get("berhasil", 0))
                             data_state["shifts"][s_key]["gagal"] = int(cached["shifts"][s_key].get("gagal", 0))
+                sync_totals_from_shifts()
                 if isinstance(cached.get("logs"), list):
                     data_state["logs"] = cached["logs"][:MAX_LOGS]
     except Exception:
@@ -194,26 +249,30 @@ def on_message(client, userdata, msg):
                 data_state["esp_online"] = True
         return
 
-    # 2. Jika pesan retained dari broker saat baru start, tandai ONLINE & sinkronkan counter awal tanpa menambah log baru
+    # 2. Jika pesan retained dari broker saat baru start, tandai ONLINE & sinkronkan baseline awal tanpa menambah log baru
     if msg.retain:
         try:
             payload = json.loads(raw_text)
             if isinstance(payload, dict):
                 with state_lock:
+                    check_and_apply_daily_reset()
                     last_esp_activity = time.time()
                     data_state["esp_online"] = True
-                    if "berhasil" in payload and last_raw_berhasil is None:
-                        last_raw_berhasil = int(payload["berhasil"])
-                        data_state["berhasil"] = last_raw_berhasil
-                    if "gagal" in payload and last_raw_gagal is None:
-                        last_raw_gagal = int(payload["gagal"])
-                        data_state["gagal"] = last_raw_gagal
-                    if "gagal_beruntun" in payload:
-                        data_state["gagal_beruntun"] = int(payload["gagal_beruntun"])
+                    s_name, s_jam = normalize_shift_info(payload.get("shift"))
                     if "shift" in payload:
-                        s_name, s_jam = normalize_shift_info(payload.get("shift"))
                         data_state["shift_aktif"] = s_name
                         data_state["jam_shift_aktif"] = s_jam
+                    if "berhasil" in payload and last_raw_berhasil is None:
+                        last_raw_berhasil = int(payload["berhasil"])
+                        if data_state["berhasil"] == 0 and data_state["shifts"][s_name]["berhasil"] == 0:
+                            data_state["shifts"][s_name]["berhasil"] = last_raw_berhasil
+                    if "gagal" in payload and last_raw_gagal is None:
+                        last_raw_gagal = int(payload["gagal"])
+                        if data_state["gagal"] == 0 and data_state["shifts"][s_name]["gagal"] == 0:
+                            data_state["shifts"][s_name]["gagal"] = last_raw_gagal
+                    if "gagal_beruntun" in payload:
+                        data_state["gagal_beruntun"] = int(payload["gagal_beruntun"])
+                    sync_totals_from_shifts()
         except Exception:
             pass
         print("[MQTT] Pesan retained diterima (log lama diabaikan).")
@@ -243,10 +302,13 @@ def on_message(client, userdata, msg):
             return
 
         with state_lock:
+            now_wib = get_wib_now()
+            check_and_apply_daily_reset(now_wib)
+
             in_berhasil = int(payload["berhasil"]) if "berhasil" in payload else None
             in_gagal = int(payload["gagal"]) if "gagal" in payload else None
 
-            # 3. Jika paket adalah heartbeat, sinkronkan baseline counter (jika pertama kali) lalu langsung return
+            # 3. Jika paket adalah heartbeat, sinkronkan baseline counter ESP32 (jika pertama kali) lalu langsung return
             is_heartbeat = (
                 payload.get("heartbeat") is True
                 or payload.get("heartbeat") in (1, "true", "True", "1")
@@ -257,13 +319,10 @@ def on_message(client, userdata, msg):
                 esp_uses_heartbeat = True
                 if last_raw_berhasil is None and in_berhasil is not None:
                     last_raw_berhasil = in_berhasil
-                    data_state["berhasil"] = in_berhasil
                 if last_raw_gagal is None and in_gagal is not None:
                     last_raw_gagal = in_gagal
-                    data_state["gagal"] = in_gagal
                 return
 
-            now_wib = get_wib_now()
             waktu_sekarang = now_wib.strftime("%H:%M:%S")
             shift_aktif, jam_shift = normalize_shift_info(payload.get("shift"), now_wib)
             data_state["shift_aktif"] = shift_aktif
@@ -280,28 +339,24 @@ def on_message(client, userdata, msg):
                 data_state["gagal_beruntun"] = 0
                 if in_berhasil is not None:
                     last_raw_berhasil = in_berhasil
-                    data_state["berhasil"] = in_berhasil
                 if in_gagal is not None:
                     last_raw_gagal = in_gagal
-                    data_state["gagal"] = in_gagal
+                sync_totals_from_shifts()
                 save_state_cache()
                 print("[MQTT MUTE] Alarm 24V dimatikan (MUTE), counter & log tetap tersimpan.")
                 return
 
-            # 4b. Saat menerima status RESET dari ESP32, reset gagal_beruntun & kembalikan status ke STANDBY
+            # 4b. Saat menerima status RESET dari ESP32 (RESET MANUAL / AUTO RESET SHIFT), reset baseline ESP32 tanpa menghapus rekap shift harian
             if "RESET" in upper_status:
                 data_state["status"] = "STANDBY — MENUNGGU KELIPATAN 100"
                 data_state["gagal_beruntun"] = 0
                 if in_berhasil is not None:
                     last_raw_berhasil = in_berhasil
-                    if "SHIFT" not in upper_status:
-                        data_state["berhasil"] = in_berhasil
                 if in_gagal is not None:
                     last_raw_gagal = in_gagal
-                    if "SHIFT" not in upper_status:
-                        data_state["gagal"] = in_gagal
+                sync_totals_from_shifts()
                 save_state_cache()
-                print(f"[MQTT RESET] Status '{raw_status}' diterima, kembali STANDBY.")
+                print(f"[MQTT RESET] Status '{raw_status}' diterima, kembali STANDBY (rekap 3 shift harian tetap utuh).")
                 return
 
             # Jika ESP32 mengirim status STANDBY biasa, jangan reset gagal_beruntun yang sudah tercatat
@@ -323,14 +378,14 @@ def on_message(client, userdata, msg):
                 or "ALARM" in upper_status
             )
 
-            # Hitung perubahan counter dari ESP32
+            # Hitung delta perubahan counter mentah dari ESP32 (counter shift aktif di ESP32)
             should_log = False
             delta_b = 0
             delta_g = 0
 
             if in_berhasil is not None or in_gagal is not None:
-                cur_b = in_berhasil if in_berhasil is not None else data_state["berhasil"]
-                cur_g = in_gagal if in_gagal is not None else data_state["gagal"]
+                cur_b = in_berhasil if in_berhasil is not None else (last_raw_berhasil or 0)
+                cur_g = in_gagal if in_gagal is not None else (last_raw_gagal or 0)
 
                 if last_raw_berhasil is None:
                     should_log = (cur_b + cur_g) > 0
@@ -350,27 +405,23 @@ def on_message(client, userdata, msg):
 
                 last_raw_berhasil = cur_b
                 last_raw_gagal = cur_g
-                data_state["berhasil"] = cur_b
-                data_state["gagal"] = cur_g
             else:
                 if is_success_event:
-                    data_state["berhasil"] += 1
                     should_log = True
                     delta_b = 1
                 elif is_fail_event:
-                    data_state["gagal"] += 1
                     should_log = True
                     delta_g = 1
 
-            cycle_num = data_state["berhasil"] + data_state["gagal"]
-            siklus_label = f"#{cycle_num} ({cycle_num * 100} Karung)"
-
-            # 5. Update status dashboard, statistik shift aktif, & catat satu entri log
+            # 5. Update statistik shift aktif, hitung ulang total gabungan 3 shift, & catat satu entri log
             if is_success_event:
                 data_state["status"] = "SAMPLE TERDETEKSI — OK!"
                 data_state["gagal_beruntun"] = 0
-                if should_log and cycle_num > 0:
+                if should_log:
                     data_state["shifts"][shift_aktif]["berhasil"] += max(1, delta_b)
+                    sync_totals_from_shifts()
+                    cycle_num = data_state["berhasil"] + data_state["gagal"]
+                    siklus_label = f"#{cycle_num} ({cycle_num * 100} Karung)"
                     print(f"[MQTT LOG BARU] [{shift_aktif}] Sensor mendeteksi sampel -> Siklus {siklus_label} BERHASIL")
                     data_state["logs"].insert(0, {
                         "waktu": waktu_sekarang,
@@ -382,7 +433,7 @@ def on_message(client, userdata, msg):
             elif is_fail_event:
                 if "gagal_beruntun" in payload:
                     data_state["gagal_beruntun"] = int(payload["gagal_beruntun"])
-                elif should_log and cycle_num > 0:
+                elif should_log:
                     data_state["gagal_beruntun"] += 1
 
                 if data_state["gagal_beruntun"] >= BATAS_GAGAL_ALARM:
@@ -390,8 +441,11 @@ def on_message(client, userdata, msg):
                 else:
                     data_state["status"] = f"GAGAL ({data_state['gagal_beruntun']}/{BATAS_GAGAL_ALARM}) — TIMEOUT 3.0s"
 
-                if should_log and cycle_num > 0:
+                if should_log:
                     data_state["shifts"][shift_aktif]["gagal"] += max(1, delta_g)
+                    sync_totals_from_shifts()
+                    cycle_num = data_state["berhasil"] + data_state["gagal"]
+                    siklus_label = f"#{cycle_num} ({cycle_num * 100} Karung)"
                     print(f"[MQTT LOG BARU] [{shift_aktif}] Timeout sensor -> Siklus {siklus_label} GAGAL / MACET (Beruntun: {data_state['gagal_beruntun']}/{BATAS_GAGAL_ALARM})")
                     data_state["logs"].insert(0, {
                         "waktu": waktu_sekarang,
@@ -405,6 +459,8 @@ def on_message(client, userdata, msg):
                 if "gagal_beruntun" in payload:
                     data_state["gagal_beruntun"] = int(payload["gagal_beruntun"])
 
+            sync_totals_from_shifts()
+
             # Batasi panjang logs maksimal 100 item terbaru
             if len(data_state["logs"]) > MAX_LOGS:
                 data_state["logs"] = data_state["logs"][:MAX_LOGS]
@@ -414,12 +470,13 @@ def on_message(client, userdata, msg):
     except Exception as e:
         print(f"Error parsing JSON dari MQTT: {e}")
 
-# Background thread untuk mengecek apakah ESP32 mati (jika menggunakan mode heartbeat berkala)
+# Background thread untuk mengecek timeout ESP32 & auto-reset harian 07:00 WIB
 def check_esp_timeout():
     global data_state, last_esp_activity, esp_uses_heartbeat
     while True:
         time.sleep(2)
         with state_lock:
+            check_and_apply_daily_reset()
             if not last_esp_shift_sync or (time.time() - last_esp_shift_sync) > 60:
                 shift_aktif, jam_shift = get_current_shift_info()
                 data_state["shift_aktif"] = shift_aktif
@@ -468,6 +525,8 @@ def index():
 def get_data():
     # Mengembalikan status data termasuk shift aktif & rekap 3 shift terkini
     with state_lock:
+        check_and_apply_daily_reset()
+        sync_totals_from_shifts()
         if not last_esp_shift_sync or (time.time() - last_esp_shift_sync) > 60:
             shift_aktif, jam_shift = get_current_shift_info()
             data_state["shift_aktif"] = shift_aktif
@@ -478,6 +537,7 @@ def get_data():
 def update_data():
     data = request.get_json()
     with state_lock:
+        check_and_apply_daily_reset()
         shift_aktif, jam_shift = get_current_shift_info()
         data_state["shift_aktif"] = shift_aktif
         data_state["jam_shift_aktif"] = jam_shift
@@ -487,9 +547,6 @@ def update_data():
             prev_g = data_state["gagal"]
             new_b = int(data.get("berhasil", prev_b))
             new_g = int(data.get("gagal", prev_g))
-
-            data_state["berhasil"] = new_b
-            data_state["gagal"] = new_g
 
             if "gagal_beruntun" in data:
                 data_state["gagal_beruntun"] = int(data["gagal_beruntun"])
@@ -506,6 +563,8 @@ def update_data():
                     data_state["shifts"][shift_aktif]["berhasil"] += (new_b - prev_b)
                 if new_g > prev_g:
                     data_state["shifts"][shift_aktif]["gagal"] += (new_g - prev_g)
+
+            sync_totals_from_shifts()
 
             if "logs" in data and isinstance(data["logs"], list):
                 for item in data["logs"]:
