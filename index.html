@@ -2038,29 +2038,76 @@
       showToast('Seluruh data counter, rekap 3 shift & riwayat log berhasil di-reset.', 'info');
     }
 
-    // ================= EXPORT LOG TO CSV =================
+    // ================= EXPORT REKAP 3 SHIFT & LOG TO CSV =================
+    function csvEscape(value) {
+      const str = String(value === undefined || value === null ? '' : value);
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+
     function exportCSV() {
-      if (logs.length === 0) {
-        showToast('Belum ada data log untuk diunduh.', 'error');
+      syncTotalsFromShifts();
+      const totalSemua = countBerhasil + countGagal;
+      if (logs.length === 0 && totalSemua === 0) {
+        showToast('Belum ada data sampling untuk diunduh.', 'error');
         return;
       }
 
-      let csvContent = "data:text/csv;charset=utf-8,Waktu (WIB),Shift,Siklus Ke-,Respon Sensor,Status Validasi\n";
-      logs.forEach(row => {
-        const shiftCol = row.shift || 'Shift 1';
-        csvContent += `"${row.waktu}","${shiftCol}","${row.siklus}","${row.respon}","${row.status}"\n`;
+      const { timeStr, dateStr } = getWibDateParts();
+      const rows = [];
+
+      rows.push(['LAPORAN MONITORING OTOMATISASI SAMPLING (3 SHIFT)']);
+      rows.push(['Waktu Export (WIB)', `${dateStr} ${timeStr} WIB`]);
+      rows.push([]);
+      rows.push(['REKAPITULASI PER SHIFT']);
+      rows.push(['Shift', 'Jam Operasional', 'Sampling Berhasil', 'Sampling Gagal', 'Total Siklus', 'Estimasi Karung', 'Keandalan']);
+
+      const shiftMeta = [
+        { key: 'Shift 1', label: 'Shift 1 (Pagi)', jam: '07:00 - 15:00 WIB' },
+        { key: 'Shift 2', label: 'Shift 2 (Sore)', jam: '15:00 - 23:00 WIB' },
+        { key: 'Shift 3', label: 'Shift 3 (Malam)', jam: '23:00 - 07:00 WIB' }
+      ];
+
+      shiftMeta.forEach(({ key, label, jam }) => {
+        const sObj = shiftsData[key] || { berhasil: 0, gagal: 0 };
+        const b = Number(sObj.berhasil) || 0;
+        const g = Number(sObj.gagal) || 0;
+        const tot = b + g;
+        const rate = tot > 0 ? ((b / tot) * 100).toFixed(1) + '%' : '0.0%';
+        rows.push([label, jam, b, g, tot, tot * 100, rate]);
       });
 
-      const encodedUri = encodeURI(csvContent);
-      const link = document.createElement("a");
-      const dateStamp = new Date().toISOString().slice(0, 10);
-      link.setAttribute("href", encodedUri);
-      link.setAttribute("download", `Laporan_QC_Sampling_3Shift_${dateStamp}.csv`);
+      const totalRate = totalSemua > 0 ? ((countBerhasil / totalSemua) * 100).toFixed(1) + '%' : '0.0%';
+      rows.push(['TOTAL KESELURUHAN (3 SHIFT)', '24 Jam', countBerhasil, countGagal, totalSemua, totalSemua * 100, totalRate]);
+
+      rows.push([]);
+      rows.push(['LOG AKTIVITAS SAMPLING REAL-TIME']);
+      rows.push(['Waktu (WIB)', 'Shift', 'Siklus Ke-', 'Respon Sensor', 'Status Validasi']);
+
+      const filteredExportLogs = currentShiftFilter === 'ALL'
+        ? logs
+        : logs.filter(item => (item.shift || 'Shift 1') === currentShiftFilter);
+
+      const exportLogs = filteredExportLogs.length > 0 ? filteredExportLogs : logs;
+      exportLogs.forEach(row => {
+        const shiftCol = row.shift || 'Shift 1';
+        rows.push([row.waktu || '-', shiftCol, row.siklus || '-', row.respon || '-', row.status || '-']);
+      });
+
+      // Gunakan Blob + UTF-8 BOM agar karakter '#' pada "#1 (100 Karung)" tidak memotong file CSV
+      const csvText = '\uFEFF' + rows.map(r => r.map(csvEscape).join(',')).join('\r\n');
+      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+      const blobUrl = URL.createObjectURL(blob);
+
+      const link = document.createElement('a');
+      const dateStamp = getOperationalDayKeyWIB();
+      link.setAttribute('href', blobUrl);
+      link.setAttribute('download', `Laporan_Otomatisasi_Sampling_3Shift_${dateStamp}.csv`);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
 
-      showToast('Laporan CSV (3 Shift) berhasil diunduh.', 'success');
+      showToast('Laporan CSV lengkap (Rekap 3 Shift + Log) berhasil diunduh.', 'success');
     }
 
     // ================= INITIALIZATION =================
