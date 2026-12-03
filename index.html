@@ -1296,7 +1296,9 @@
       statusText.innerText = text;
     }
 
-    // ================= ANIMASI JENDELA VALIDASI PROXIMITY 3.0 DETIK =================
+    // ================= SINKRONISASI REAL-TIME JENDELA VALIDASI PROXIMITY 3.0 DETIK =================
+    let liveValidationStartedAt = 0;
+
     function stopBackendValidationAnimation() {
       if (backendAnimInterval) {
         clearInterval(backendAnimInterval);
@@ -1305,77 +1307,94 @@
       isBackendAnimating = false;
     }
 
-    function animateBackendValidationWindow(mode, finalStatusText, cycleTotal, currentStreak) {
+    function startLiveValidationBar(statusText = 'VALIDASI SENSOR PROXIMITY (3.0s)...') {
       stopBackendValidationAnimation();
       if (resetTimeoutId) clearTimeout(resetTimeoutId);
 
       isBackendAnimating = true;
-      let animElapsed = 0;
-      const targetMs = mode === 'OK' ? 850 : WINDOW_MS;
-
-      setStatusBanner('VALIDATING', 'VALIDASI SENSOR PROXIMITY (3.0s)...');
+      liveValidationStartedAt = Date.now();
+      setStatusBanner('VALIDATING', statusText);
       document.getElementById('validation-bar').style.width = '0%';
       document.getElementById('timer-countdown').innerText = '0.0s / 3.0s';
 
       backendAnimInterval = setInterval(() => {
-        animElapsed += 50;
-        const displayMs = Math.min(animElapsed, WINDOW_MS);
+        const elapsed = Date.now() - liveValidationStartedAt;
+        const displayMs = Math.min(elapsed, WINDOW_MS);
         const pct = Math.min((displayMs / WINDOW_MS) * 100, 100);
-
         document.getElementById('validation-bar').style.width = pct + '%';
         document.getElementById('timer-countdown').innerText = (displayMs / 1000).toFixed(1) + 's / 3.0s';
 
-        if (mode === 'VALIDATING' && animElapsed >= WINDOW_MS) {
+        if (elapsed >= WINDOW_MS) {
           stopBackendValidationAnimation();
-          return;
         }
+      }, 40);
+    }
 
-        if (animElapsed >= targetMs) {
-          stopBackendValidationAnimation();
+    function finishLiveValidationBar(mode, finalStatusText, cycleTotal, currentStreak, durasiMs = null) {
+      const elapsedFromStart = liveValidationStartedAt > 0
+        ? Math.min(Math.max(Date.now() - liveValidationStartedAt, 50), WINDOW_MS)
+        : null;
+      stopBackendValidationAnimation();
+      liveValidationStartedAt = 0;
+      if (resetTimeoutId) clearTimeout(resetTimeoutId);
 
-          if (mode === 'OK') {
-            const detSec = (displayMs / 1000).toFixed(1);
-            setStatusBanner('OK', finalStatusText || 'SAMPLE TERDETEKSI — OK!');
-            document.getElementById('validation-bar').style.width = '100%';
-            document.getElementById('timer-countdown').innerText = `${detSec}s / 3.0s (OK)`;
-            updateConsecutiveAlarmUI(0, finalStatusText || 'SAMPLE TERDETEKSI — OK!');
-            showToast(`[${activeShiftName}] Siklus #${cycleTotal} Berhasil (${detSec}s — Terdeteksi ESP32)`, 'success');
+      if (mode === 'OK') {
+        const finalMs = (typeof durasiMs === 'number' && durasiMs > 0)
+          ? Math.min(durasiMs, WINDOW_MS)
+          : (elapsedFromStart || 350);
+        const detSec = (finalMs / 1000).toFixed(2);
+        const pct = Math.min(Math.max((finalMs / WINDOW_MS) * 100, 12), 100);
 
-            resetTimeoutId = setTimeout(() => {
-              if (!isValidating && !isBackendAnimating) {
-                document.getElementById('validation-bar').style.width = '0%';
-                document.getElementById('timer-countdown').innerText = '0.0s / 3.0s';
-                setStatusBanner('STANDBY', 'STANDBY — MENUNGGU KELIPATAN 100');
-              }
-            }, 2200);
-          } else if (mode === 'FAIL') {
-            document.getElementById('validation-bar').style.width = '100%';
-            document.getElementById('timer-countdown').innerText = '3.0s / 3.0s';
-            const isAlarmActive = currentStreak >= BATAS_GAGAL_ALARM;
-            const alarmLabel = isAlarmActive
-              ? `ALARM 24V AKTIF: ${currentStreak}x GAGAL BERTURUT-TURUT — CORONG MACET!`
-              : `GAGAL (${currentStreak}/${BATAS_GAGAL_ALARM}) — TIMEOUT 3.0s`;
-            setStatusBanner('FAIL', alarmLabel);
-            updateConsecutiveAlarmUI(currentStreak, alarmLabel);
-            showToast(
-              isAlarmActive
-                ? `🚨 ALARM 24V MENYALA (${currentStreak}x Gagal)! Operator Harap Segera Turun ke Lapangan!`
-                : `[${activeShiftName}] Siklus #${cycleTotal} Gagal (${currentStreak}/${BATAS_GAGAL_ALARM}) — Belum mencapai batas alarm`,
-              'error'
-            );
+        setStatusBanner('OK', finalStatusText || 'SAMPLE TERDETEKSI — OK!');
+        document.getElementById('validation-bar').style.width = pct + '%';
+        document.getElementById('timer-countdown').innerText = `${(finalMs / 1000).toFixed(1)}s / 3.0s (OK)`;
+        updateConsecutiveAlarmUI(0, finalStatusText || 'SAMPLE TERDETEKSI — OK!');
+        showToast(`[${activeShiftName}] Siklus #${cycleTotal} Berhasil (${detSec}s — Terdeteksi ESP32)`, 'success');
 
-            if (!isAlarmActive) {
-              resetTimeoutId = setTimeout(() => {
-                if (!isValidating && !isBackendAnimating && gagalBeruntun < BATAS_GAGAL_ALARM) {
-                  document.getElementById('validation-bar').style.width = '0%';
-                  document.getElementById('timer-countdown').innerText = '0.0s / 3.0s';
-                  setStatusBanner('STANDBY', 'STANDBY — MENUNGGU KELIPATAN 100');
-                }
-              }, 2500);
-            }
+        resetTimeoutId = setTimeout(() => {
+          if (!isValidating && !isBackendAnimating) {
+            document.getElementById('validation-bar').style.width = '0%';
+            document.getElementById('timer-countdown').innerText = '0.0s / 3.0s';
+            setStatusBanner('STANDBY', 'STANDBY — MENUNGGU KELIPATAN 100');
           }
+        }, 1800);
+        return detSec;
+      } else if (mode === 'FAIL') {
+        document.getElementById('validation-bar').style.width = '100%';
+        document.getElementById('timer-countdown').innerText = '3.0s / 3.0s';
+        const isAlarmActive = currentStreak >= BATAS_GAGAL_ALARM;
+        const alarmLabel = isAlarmActive
+          ? `ALARM 24V AKTIF: ${currentStreak}x GAGAL BERTURUT-TURUT — CORONG MACET!`
+          : `GAGAL (${currentStreak}/${BATAS_GAGAL_ALARM}) — TIMEOUT 3.0s`;
+        setStatusBanner('FAIL', alarmLabel);
+        updateConsecutiveAlarmUI(currentStreak, alarmLabel);
+        showToast(
+          isAlarmActive
+            ? `🚨 ALARM 24V MENYALA (${currentStreak}x Gagal)! Operator Harap Segera Turun ke Lapangan!`
+            : `[${activeShiftName}] Siklus #${cycleTotal} Gagal (${currentStreak}/${BATAS_GAGAL_ALARM}) — Belum mencapai batas alarm`,
+          'error'
+        );
+
+        if (!isAlarmActive) {
+          resetTimeoutId = setTimeout(() => {
+            if (!isValidating && !isBackendAnimating && gagalBeruntun < BATAS_GAGAL_ALARM) {
+              document.getElementById('validation-bar').style.width = '0%';
+              document.getElementById('timer-countdown').innerText = '0.0s / 3.0s';
+              setStatusBanner('STANDBY', 'STANDBY — MENUNGGU KELIPATAN 100');
+            }
+          }, 2200);
         }
-      }, 50);
+        return '3.00';
+      }
+      return '0.00';
+    }
+
+    function animateBackendValidationWindow(mode, finalStatusText, cycleTotal, currentStreak) {
+      if (mode === 'VALIDATING') {
+        startLiveValidationBar(finalStatusText || 'VALIDASI SENSOR PROXIMITY (3.0s)...');
+      } else {
+        finishLiveValidationBar(mode, finalStatusText, cycleTotal, currentStreak);
+      }
     }
 
     // ================= KONEKSI LANGSUNG KE HIVEMQ CLOUD VIA WEBSOCKET (UNTUK VERCEL & WEB) =================
@@ -1629,6 +1648,12 @@
             return;
           }
 
+          // Trigger masuk dari ESP32 -> langsung mulai bar validasi 3.0s serentak dengan LCD TFT!
+          if (upperStatus.includes('VALIDASI') || upperStatus.includes('TRIGGER')) {
+            startLiveValidationBar('VALIDASI SENSOR PROXIMITY (3.0s)...');
+            return;
+          }
+
           if (['STANDBY', 'STANDBY — MENUNGGU KELIPATAN 100'].includes(upperStatus)) {
             if ('gagal_beruntun' in payload) {
               gagalBeruntun = Number(payload.gagal_beruntun) || 0;
@@ -1689,14 +1714,17 @@
 
           if (isSuccessEvent) {
             gagalBeruntun = 0;
+            const durasiMs = 'durasi_ms' in payload ? Number(payload.durasi_ms) : null;
             if (shouldLog) {
               shiftsData[activeShiftName].berhasil += Math.max(1, deltaB);
               syncTotalsFromShifts();
               const cycleNum = countBerhasil + countGagal;
               refreshUI();
-              addLogEntry(true, '0.85', 'Terdeteksi ESP32', activeShiftName);
-              animateBackendValidationWindow('OK', 'SAMPLE TERDETEKSI — OK!', cycleNum, 0);
+              const detSec = finishLiveValidationBar('OK', 'SAMPLE TERDETEKSI — OK!', cycleNum, 0, durasiMs);
+              addLogEntry(true, detSec, `${detSec} detik (Terdeteksi ESP32)`, activeShiftName);
             } else {
+              stopBackendValidationAnimation();
+              liveValidationStartedAt = 0;
               refreshUI();
               setStatusBanner('OK', 'SAMPLE TERDETEKSI — OK!');
               updateConsecutiveAlarmUI(0, 'SAMPLE TERDETEKSI — OK!');
@@ -1717,8 +1745,10 @@
               const cycleNum = countBerhasil + countGagal;
               refreshUI();
               addLogEntry(false, '3.00', `Timeout (>3.0s) — Gagal Beruntun ${gagalBeruntun}/${BATAS_GAGAL_ALARM}`, activeShiftName);
-              animateBackendValidationWindow('FAIL', failStatus, cycleNum, gagalBeruntun);
+              finishLiveValidationBar('FAIL', failStatus, cycleNum, gagalBeruntun, WINDOW_MS);
             } else {
+              stopBackendValidationAnimation();
+              liveValidationStartedAt = 0;
               refreshUI();
               setStatusBanner('FAIL', failStatus);
               updateConsecutiveAlarmUI(gagalBeruntun, failStatus);

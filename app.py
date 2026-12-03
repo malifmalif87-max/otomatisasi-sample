@@ -468,6 +468,11 @@ def on_message(client, userdata, msg):
                 save_state_cache()
                 return
 
+            # 4d. Sinyal trigger mulai validasi 3.0s dari ESP32 -> sinkronkan status real-time ke dashboard
+            if "VALIDASI" in upper_status or "TRIGGER" in upper_status:
+                data_state["status"] = "VALIDASI SENSOR PROXIMITY (3.0s)..."
+                return
+
             # Jika ESP32 mengirim status STANDBY biasa, jangan reset gagal_beruntun yang sudah tercatat
             if upper_status in ["STANDBY", "STANDBY — MENUNGGU KELIPATAN 100"]:
                 if data_state["gagal_beruntun"] < BATAS_GAGAL_ALARM:
@@ -532,11 +537,17 @@ def on_message(client, userdata, msg):
                     cycle_num = data_state["berhasil"] + data_state["gagal"]
                     siklus_label = f"#{cycle_num} ({cycle_num * 100} Karung)"
                     print(f"[MQTT LOG BARU] [{shift_aktif}] Sensor mendeteksi sampel -> Siklus {siklus_label} BERHASIL")
+                    durasi_ms = payload.get("durasi_ms")
+                    respon_teks = (
+                        f"{float(durasi_ms) / 1000.0:.2f} detik (Terdeteksi ESP32)"
+                        if isinstance(durasi_ms, (int, float)) and durasi_ms > 0
+                        else "Terdeteksi ESP32"
+                    )
                     data_state["logs"].insert(0, {
                         "waktu": waktu_sekarang,
                         "shift": shift_aktif,
                         "siklus": siklus_label,
-                        "respon": "Terdeteksi ESP32",
+                        "respon": respon_teks,
                         "status": "BERHASIL"
                     })
             elif is_fail_event:

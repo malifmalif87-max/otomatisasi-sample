@@ -103,7 +103,8 @@ void perbaruiAngkaLCD();
 void perbaruiStatusBawah(String pesan, uint16_t warna);
 void tampilkanStatusStandby();
 void perbaruiIndikatorKoneksiLCD(bool paksa = false);
-void kirimEventSiklus(String statusTeks);
+void kirimEventSiklus(String statusTeks, unsigned long durasiMs = 0);
+void kirimStatusValidasiMulai();
 void simpanCounterNVS();
 
 // ================= PENYIMPANAN COUNTER KE MEMORI INTERNAL ESP32 (NVS) =================
@@ -196,15 +197,33 @@ void kirimHeartbeat() {
   }
 }
 
-// ================= FUNGSI KIRIM EVENT SIKLUS (HANYA SAAT ADA KEJADIAN) =================
-void kirimEventSiklus(String statusTeks) {
+// ================= KIRIM SINYAL MULAI VALIDASI 3.0s (LANGSUNG SAAT TRIGGER MASUK) =================
+void kirimStatusValidasiMulai() {
   if (client.connected()) {
     String jsonPayload = "{\"berhasil\":" + String(counterBerhasil) +
                          ",\"gagal\":" + String(counterGagal) +
                          ",\"gagal_beruntun\":" + String(gagalBeruntun) +
                          ",\"shift\":\"" + shiftAktif + "\"" +
-                         ",\"status\":\"" + statusTeks + "\"" +
+                         ",\"status\":\"VALIDASI 3.0s\"" +
                          ",\"heartbeat\":false}";
+    client.publish(mqtt_topic, jsonPayload.c_str());
+    Serial.println("[MQTT VALIDASI] " + jsonPayload);
+    lastHeartbeatTime = millis();
+  }
+}
+
+// ================= FUNGSI KIRIM EVENT SIKLUS (HANYA SAAT ADA KEJADIAN) =================
+void kirimEventSiklus(String statusTeks, unsigned long durasiMs) {
+  if (client.connected()) {
+    String jsonPayload = "{\"berhasil\":" + String(counterBerhasil) +
+                         ",\"gagal\":" + String(counterGagal) +
+                         ",\"gagal_beruntun\":" + String(gagalBeruntun) +
+                         ",\"shift\":\"" + shiftAktif + "\"" +
+                         ",\"status\":\"" + statusTeks + "\"";
+    if (durasiMs > 0) {
+      jsonPayload += ",\"durasi_ms\":" + String(durasiMs);
+    }
+    jsonPayload += ",\"heartbeat\":false}";
 
     bool ok = client.publish(mqtt_topic, jsonPayload.c_str());
     if (ok) {
@@ -628,6 +647,7 @@ void loop() {
         windowStartTime = now;
         statusSaatIni = "VALIDASI 3.0s...";
         perbaruiStatusBawah("TRIGGER! CEK PROX 3.0s", WARNA_KUNING);
+        kirimStatusValidasiMulai();
         Serial.println("[TRIG] Sinyal mesin masuk -> Jendela validasi 3.0s dibuka");
       }
     }
@@ -642,6 +662,8 @@ void loop() {
     // Sensor mendeteksi sampel dalam rentang waktu validasi (dengan debounce)
     if (sensorAktif && (now - lastSensorDebounceTime >= SENSOR_DEBOUNCE_MS)) {
       lastSensorDebounceTime = now;
+      unsigned long durasiDeteksiMs = now - windowStartTime;
+      if (durasiDeteksiMs == 0) durasiDeteksiMs = 1;
       windowAktif = false;
       counterBerhasil++;
       gagalBeruntun = 0;
@@ -651,7 +673,7 @@ void loop() {
       simpanCounterNVS();
       perbaruiAngkaLCD();
       perbaruiStatusBawah("SAMPLE TERDETEKSI: +1", WARNA_HIJAU);
-      kirimEventSiklus("SAMPLE TERDETEKSI");
+      kirimEventSiklus("SAMPLE TERDETEKSI", durasiDeteksiMs);
       Serial.println("[OK] Sampel terdeteksi dalam window 3.0s");
     }
     // Waktu tunggu 3.0 detik habis (timeout) tanpa ada deteksi sampel
@@ -670,7 +692,7 @@ void loop() {
 
       simpanCounterNVS();
       perbaruiAngkaLCD();
-      kirimEventSiklus("GAGAL");
+      kirimEventSiklus("GAGAL", VALIDATION_WINDOW_MS);
       Serial.println("[TIMEOUT] 3.0s habis tanpa deteksi -> Gagal +1");
     }
   }
