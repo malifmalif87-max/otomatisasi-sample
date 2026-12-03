@@ -73,12 +73,15 @@ unsigned long btn32PressStart = 0;
 unsigned long lastBtn32ChangeTime = 0;
 
 // Timer Non-Blocking (millis)
+unsigned long lastWifiReconnectAttempt = 0;
 unsigned long lastMqttReconnectAttempt = 0;
 unsigned long lastHeartbeatTime = 0;
 unsigned long lastShiftCheckTime = 0;
 unsigned long lastSensorDebounceTime = 0;
 unsigned long lastTriggerDebounceTime = 0;
 
+const unsigned long WIFI_CONNECT_TIMEOUT_MS = 10000; // Batas tunggu WiFi saat boot (10 detik), lalu tetap jalan mode lokal
+const unsigned long WIFI_RECONNECT_INTERVAL = 10000; // Coba reconnect WiFi di background tiap 10 detik
 const unsigned long MQTT_RECONNECT_INTERVAL = 3000;
 const unsigned long HEARTBEAT_INTERVAL      = 4000;
 const unsigned long SHIFT_CHECK_INTERVAL    = 2000;
@@ -97,6 +100,7 @@ int statusKoneksiTerakhir = -1; // -1=init, 0=WiFi putus (Merah), 1=WiFi OK/MQTT
 void setAlarm(bool aktif);
 void perbaruiAngkaLCD();
 void perbaruiStatusBawah(String pesan, uint16_t warna);
+void tampilkanStatusStandby();
 void perbaruiIndikatorKoneksiLCD(bool paksa = false);
 void kirimEventSiklus(String statusTeks);
 void simpanCounterNVS();
@@ -254,9 +258,15 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   }
 }
 
-// ================= KONEKSI MQTT NON-BLOCKING =================
+// ================= KONEKSI WIFI & MQTT NON-BLOCKING =================
 void handleMQTT() {
   if (WiFi.status() != WL_CONNECTED) {
+    unsigned long now = millis();
+    if (now - lastWifiReconnectAttempt >= WIFI_RECONNECT_INTERVAL) {
+      lastWifiReconnectAttempt = now;
+      Serial.println("[WiFi] Tidak terhubung, mencoba sambung ulang di background...");
+      WiFi.begin(ssid, password);
+    }
     return;
   }
 
@@ -293,6 +303,14 @@ void handleMQTT() {
 }
 
 // ================= FUNGSI TAMPILAN LCD =================
+void tampilkanStatusStandby() {
+  if (WiFi.status() != WL_CONNECTED) {
+    perbaruiStatusBawah("WIFI PUTUS - MODE LOKAL", WARNA_MERAH);
+  } else {
+    perbaruiStatusBawah("STANDBY / TUNGGU TRIG", WARNA_ABU);
+  }
+}
+
 void perbaruiIndikatorKoneksiLCD(bool paksa) {
   int statusBaru = 0; // 0 = WiFi putus (Merah)
   if (WiFi.status() == WL_CONNECTED) {
@@ -300,6 +318,7 @@ void perbaruiIndikatorKoneksiLCD(bool paksa) {
   }
 
   if (!paksa && statusBaru == statusKoneksiTerakhir) return;
+  int statusLama = statusKoneksiTerakhir;
   statusKoneksiTerakhir = statusBaru;
 
   uint16_t warnaDot = WARNA_MERAH;
@@ -312,6 +331,11 @@ void perbaruiIndikatorKoneksiLCD(bool paksa) {
   // Titik indikator status WiFi/MQTT di header biru (antara "QC COUNTER" dan "SHIFT")
   tft.fillCircle(175, 18, 7, WARNA_PUTIH);
   tft.fillCircle(175, 18, 5, warnaDot);
+
+  // Perbarui teks standby bawah otomatis saat WiFi baru putus atau baru tersambung lagi
+  if (!paksa && (statusLama == 0 || statusBaru == 0) && !windowAktif && resetMessageUntil == 0 && gagalBeruntun < BATAS_GAGAL_ALARM) {
+    tampilkanStatusStandby();
+  }
 }
 
 void perbaruiHeaderShiftLCD() {
@@ -427,7 +451,7 @@ void tampilkanDashboardLCD() {
   tft.print("GAGAL");
 
   perbaruiAngkaLCD();
-  perbaruiStatusBawah("STANDBY / TUNGGU TRIG", WARNA_ABU);
+  tampilkanStatusStandby();
 }
 
 // ================= CEK PERGANTIAN SHIFT & AUTO-RESET COUNTER =================
@@ -496,19 +520,32 @@ void setup() {
   tft.setCursor(34, 112);
   tft.print("Menghubungkan WiFi...");
 
+  WiFi.mode(WIFI_STA);
   WiFi.begin(ssid, password);
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
+  unsigned long wifiStart = millis();
+  while (WiFi.status() != WL_CONNECTED && (millis() - wifiStart < WIFI_CONNECT_TIMEOUT_MS)) {
+    delay(250);
     Serial.print(".");
   }
 
   tft.fillScreen(WARNA_HITAM);
-  tft.setCursor(70, 112);
-  tft.setTextColor(WARNA_HIJAU);
-  tft.print("WiFi Terhubung!");
-  Serial.println("\nWiFi Terhubung!");
+  if (WiFi.status() == WL_CONNECTED) {
+    tft.setCursor(70, 112);
+    tft.setTextColor(WARNA_HIJAU);
+    tft.print("WiFi Terhubung!");
+    Serial.println("\nWiFi Terhubung!");
+    sinkronkanWaktuNTP();
+  } else {
+    tft.setCursor(40, 100);
+    tft.setTextColor(WARNA_KUNING);
+    tft.print("WiFi Tidak Terhubung");
+    tft.setCursor(52, 126);
+    tft.setTextColor(WARNA_PUTIH);
+    tft.print("Lanjut Mode Lokal!");
+    Serial.println("\n[WiFi] Belum terhubung (timeout 10s) -> Alat tetap beroperasi lokal!");
+    lastWifiReconnectAttempt = millis();
+  }
 
-  sinkronkanWaktuNTP();
   muatCounterNVS();
   delay(800);
 
@@ -533,7 +570,7 @@ void loop() {
   // Kembalikan teks status bawah setelah pesan reset/mute/shift tampil sebentar (non-blocking)
   if (resetMessageUntil > 0 && now >= resetMessageUntil) {
     resetMessageUntil = 0;
-    perbaruiStatusBawah("STANDBY / TUNGGU TRIG", WARNA_ABU);
+    tampilkanStatusStandby();
   }
 
   // 1. Tombol Tunggal GPIO 32: Tekan Singkat = Mute Buzzer, Tekan Lama (>=1.5s) = Reset Penuh
