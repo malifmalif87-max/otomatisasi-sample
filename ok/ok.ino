@@ -250,87 +250,115 @@ void handleMQTT() {
 
 // ================= FUNGSI TAMPILAN LCD =================
 void perbaruiHeaderShiftLCD() {
-  tft.fillRect(205, 4, 110, 28, WARNA_BIRU);
+  tft.fillRect(216, 4, 100, 28, WARNA_BIRU);
+  tft.setTextWrap(false);
   tft.setTextColor(WARNA_KUNING);
   tft.setTextSize(2);
-  tft.setCursor(210, 10);
+  int lebarTeks = shiftAktif.length() * 12;
+  int posX = 310 - lebarTeks;
+  if (posX < 218) posX = 218;
+  tft.setCursor(posX, 11);
   tft.print(shiftAktif);
 }
 
-void perbaruiAngkaLCD() {
-  tft.fillRect(18, 85, 129, 95, WARNA_HITAM);
-  tft.setTextColor(WARNA_HIJAU);
-  tft.setTextSize(6);
-  tft.setCursor(45, 105);
-  tft.println(counterBerhasil);
+void tampilkanAngkaTengah(int angka, int boxX, int boxY, int boxW, int boxH, uint16_t warna) {
+  tft.fillRect(boxX, boxY, boxW, boxH, WARNA_HITAM);
+  String teks = String(angka);
+  uint8_t ukuran = 6;
+  if (teks.length() == 3) {
+    ukuran = 5;
+  } else if (teks.length() >= 4) {
+    ukuran = 4;
+  }
 
-  tft.fillRect(173, 85, 129, 95, WARNA_HITAM);
-  tft.setTextColor(WARNA_MERAH);
-  tft.setTextSize(6);
-  tft.setCursor(205, 105);
-  tft.println(counterGagal);
+  int lebarTeks = teks.length() * 6 * ukuran;
+  int tinggiTeks = 8 * ukuran;
+  int posX = boxX + (boxW - lebarTeks) / 2;
+  int posY = boxY + (boxH - tinggiTeks) / 2;
+
+  tft.setTextWrap(false);
+  tft.setTextColor(warna);
+  tft.setTextSize(ukuran);
+  tft.setCursor(posX, posY);
+  tft.print(teks);
+}
+
+void perbaruiAngkaLCD() {
+  tampilkanAngkaTengah(counterBerhasil, 17, 78, 131, 105, WARNA_HIJAU);
+  tampilkanAngkaTengah(counterGagal, 172, 78, 131, 105, WARNA_MERAH);
 }
 
 void perbaruiStatusBawah(String pesan, uint16_t warna) {
-  tft.fillRect(10, 195, 300, 38, WARNA_HITAM);
+  tft.fillRect(4, 194, 312, 42, WARNA_HITAM);
+  tft.setTextWrap(false);
   tft.setTextColor(warna);
-  tft.setTextSize(2);
-  tft.setCursor(15, 203);
-  tft.println(pesan);
+  uint8_t ukuran = (pesan.length() <= 24) ? 2 : 1;
+  tft.setTextSize(ukuran);
+  int lebarTeks = pesan.length() * 6 * ukuran;
+  int posX = (320 - lebarTeks) / 2;
+  if (posX < 8) posX = 8;
+  int posY = (ukuran == 2) ? 207 : 211;
+  tft.setCursor(posX, posY);
+  tft.print(pesan);
 }
 
 void tampilkanSplashAwal() {
   tft.fillScreen(WARNA_PUTIH);
+  tft.setTextWrap(false);
   tft.drawRect(8, 8, 304, 224, WARNA_BIRU);
   tft.drawRect(10, 10, 300, 220, WARNA_BIRU);
 
+  // "QC MONITOR" = 10 karakter x 24px (size 4) = 240px -> tengah di x = 40
   tft.setTextColor(WARNA_MERAH);
-  tft.setTextSize(5);
-  tft.setCursor(55, 85);
+  tft.setTextSize(4);
+  tft.setCursor(40, 74);
   tft.print("QC MONITOR");
 
-  tft.fillRect(55, 140, 210, 6, WARNA_BIRU);
+  tft.fillRect(45, 122, 230, 5, WARNA_BIRU);
 
+  // "QUALITY CONTROL" = 15 karakter x 12px (size 2) = 180px -> tengah di x = 70
   tft.setTextColor(WARNA_HITAM);
   tft.setTextSize(2);
-  tft.setCursor(60, 160);
+  tft.setCursor(70, 146);
   tft.print("QUALITY CONTROL");
 
+  // "AUTOMATED SAMPLING SYSTEM" = 25 karakter x 6px (size 1) = 150px -> tengah di x = 85
   tft.setTextColor(WARNA_ABU);
   tft.setTextSize(1);
-  tft.setCursor(105, 190);
+  tft.setCursor(85, 180);
   tft.print("AUTOMATED SAMPLING SYSTEM");
   delay(1500);
 }
 
 void tampilkanDashboardLCD() {
   tft.fillScreen(WARNA_HITAM);
+  tft.setTextWrap(false);
   tft.drawRect(0, 0, 320, 240, WARNA_PUTIH);
 
   tft.fillRect(1, 1, 318, 35, WARNA_BIRU);
   tft.setTextColor(WARNA_PUTIH);
   tft.setTextSize(2);
-  tft.setCursor(12, 10);
+  tft.setCursor(12, 11);
   tft.print("QC COUNTER");
   perbaruiHeaderShiftLCD();
 
   tft.drawFastHLine(0, 36, 320, WARNA_PUTIH);
 
-  // Box Berhasil
+  // Box Berhasil (x=15..150, lebar dalam 133px)
   tft.drawRect(15, 45, 135, 140, WARNA_HIJAU);
   tft.fillRect(16, 46, 133, 30, WARNA_HIJAU);
   tft.setTextColor(WARNA_HITAM);
   tft.setTextSize(2);
-  tft.setCursor(25, 53);
-  tft.println("BERHASIL");
+  tft.setCursor(34, 53);
+  tft.print("BERHASIL");
 
-  // Box Gagal
+  // Box Gagal (x=170..305, lebar dalam 133px)
   tft.drawRect(170, 45, 135, 140, WARNA_MERAH);
   tft.fillRect(171, 46, 133, 30, WARNA_MERAH);
   tft.setTextColor(WARNA_PUTIH);
   tft.setTextSize(2);
-  tft.setCursor(200, 53);
-  tft.println("GAGAL");
+  tft.setCursor(207, 53);
+  tft.print("GAGAL");
 
   perbaruiAngkaLCD();
   perbaruiStatusBawah("STANDBY / TUNGGU TRIG", WARNA_ABU);
@@ -395,10 +423,11 @@ void setup() {
   tampilkanSplashAwal();
 
   tft.fillScreen(WARNA_HITAM);
+  tft.setTextWrap(false);
   tft.setTextColor(WARNA_PUTIH);
   tft.setTextSize(2);
-  tft.setCursor(25, 90);
-  tft.println("Menghubungkan WiFi...");
+  tft.setCursor(34, 112);
+  tft.print("Menghubungkan WiFi...");
 
   WiFi.begin(ssid, password);
   while (WiFi.status() != WL_CONNECTED) {
@@ -407,9 +436,9 @@ void setup() {
   }
 
   tft.fillScreen(WARNA_HITAM);
-  tft.setCursor(25, 90);
+  tft.setCursor(70, 112);
   tft.setTextColor(WARNA_HIJAU);
-  tft.println("WiFi Terhubung!");
+  tft.print("WiFi Terhubung!");
   Serial.println("\nWiFi Terhubung!");
 
   sinkronkanWaktuNTP();
