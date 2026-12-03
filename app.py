@@ -18,12 +18,24 @@ STATE_CACHE_FILE = os.path.join(
 def get_wib_now():
     return datetime.now(WIB_TZ)
 
+def get_shift_session_keys(dt=None):
+    """
+    Menghasilkan ID sesi (YYYY-MM-DD) terbaru untuk masing-masing shift:
+    - Shift 1: berganti setiap 07:00 WIB -> (dt - 7 jam)
+    - Shift 2: berganti setiap 15:00 WIB -> (dt - 15 jam)
+    - Shift 3: berganti setiap 23:00 WIB -> (dt - 23 jam)
+    Dengan ini, setiap kartu shift HANYA ter-reset tepat saat jadwal shift tersebut dimulai lagi,
+    sehingga hasil shift sebelumnya tetap bisa dilihat oleh operator/QC.
+    """
+    if dt is None:
+        dt = get_wib_now()
+    return {
+        "Shift 1": (dt - timedelta(hours=7)).strftime("%Y-%m-%d"),
+        "Shift 2": (dt - timedelta(hours=15)).strftime("%Y-%m-%d"),
+        "Shift 3": (dt - timedelta(hours=23)).strftime("%Y-%m-%d"),
+    }
+
 def get_operational_day_key(dt=None):
-    """
-    Hari operasional pabrik 3-shift: 07:00 WIB s/d 06:59:59 WIB hari berikutnya.
-    Shift 3 (23:00-07:00) tetap berada di hari operasional yang sama, lalu auto-reset
-    harian berjalan tepat pukul 07:00 WIB saat Shift 1 hari baru dimulai.
-    """
     if dt is None:
         dt = get_wib_now()
     return (dt - timedelta(hours=7)).strftime("%Y-%m-%d")
@@ -54,6 +66,7 @@ def create_empty_shifts():
 
 _init_shift, _init_jam = get_current_shift_info()
 _init_op_day = get_operational_day_key()
+_init_shift_sessions = get_shift_session_keys()
 
 # Variabel Global untuk menyimpan state data dashboard secara real-time
 data_state = {
@@ -64,6 +77,7 @@ data_state = {
     "koneksi_mqtt": False,
     "esp_online": False,
     "operational_day": _init_op_day,
+    "shift_sessions": _init_shift_sessions,
     "shift_aktif": _init_shift,
     "jam_shift_aktif": _init_jam,
     "shifts": create_empty_shifts(),
@@ -98,8 +112,9 @@ def save_state_cache():
     try:
         sync_totals_from_shifts()
         cache_payload = {
-            "cache_version": 2,
+            "cache_version": 3,
             "operational_day": data_state["operational_day"],
+            "shift_sessions": data_state["shift_sessions"],
             "berhasil": data_state["berhasil"],
             "gagal": data_state["gagal"],
             "gagal_beruntun": data_state["gagal_beruntun"],
@@ -113,70 +128,88 @@ def save_state_cache():
         pass
 
 def check_and_apply_daily_reset(now_wib=None):
-    """Auto-reset harian tepat jam 07:00 WIB (awal Shift 1 hari operasional baru)."""
+    """
+    Auto-reset per-shift tepat saat jadwal shift tersebut mulai lagi:
+    - 07:00 WIB -> reset HANYA Shift 1 (Shift 2 & Shift 3 tetap tersimpan agar bisa dilihat)
+    - 15:00 WIB -> reset HANYA Shift 2 (Shift 1 & Shift 3 tetap tersimpan agar bisa dilihat)
+    - 23:00 WIB -> reset HANYA Shift 3 (Shift 1 & Shift 2 tetap tersimpan agar bisa dilihat)
+    """
     global last_raw_berhasil, last_raw_gagal, last_esp_shift_sync
     if now_wib is None:
         now_wib = get_wib_now()
-    current_day = get_operational_day_key(now_wib)
-    if data_state.get("operational_day") != current_day:
+
+    current_sessions = get_shift_session_keys(now_wib)
+    stored_sessions = data_state.get("shift_sessions") or {}
+    reset_shifts = []
+
+    for s_key in ("Shift 1", "Shift 2", "Shift 3"):
+        if stored_sessions.get(s_key) != current_sessions[s_key]:
+            data_state["shifts"][s_key]["berhasil"] = 0
+            data_state["shifts"][s_key]["gagal"] = 0
+            reset_shifts.append(s_key)
+
+    if reset_shifts:
         shift_aktif, jam_shift = get_current_shift_info(now_wib)
-        data_state["operational_day"] = current_day
-        data_state["berhasil"] = 0
-        data_state["gagal"] = 0
-        data_state["gagal_beruntun"] = 0
-        data_state["status"] = "STANDBY — MENUNGGU KELIPATAN 100"
+        data_state["operational_day"] = get_operational_day_key(now_wib)
+        data_state["shift_sessions"] = current_sessions
         data_state["shift_aktif"] = shift_aktif
         data_state["jam_shift_aktif"] = jam_shift
-        data_state["shifts"] = create_empty_shifts()
-        data_state["logs"] = []
-        last_raw_berhasil = 0
-        last_raw_gagal = 0
-        last_esp_shift_sync = 0
+        data_state["logs"] = [
+            item for item in data_state["logs"]
+            if (item.get("shift") or "Shift 1") not in reset_shifts
+        ]
+        if shift_aktif in reset_shifts:
+            data_state["gagal_beruntun"] = 0
+            data_state["status"] = "STANDBY — MENUNGGU KELIPATAN 100"
+            last_raw_berhasil = 0
+            last_raw_gagal = 0
+            last_esp_shift_sync = 0
+        sync_totals_from_shifts()
         save_state_cache()
-        print(f"[DAILY RESET] Auto-reset harian 07:00 WIB -> Hari operasional baru: {current_day}")
+        print(f"[SHIFT AUTO-RESET] Reset {', '.join(reset_shifts)} pada pergantian jadwal shift (shift lain tetap dipertahankan).")
         return True
     return False
 
 def load_state_cache():
-    """Muat state dari file cache jika masih pada hari operasional yang sama."""
+    """Muat state dari file cache dan reset hanya shift yang sudah berganti jadwal."""
     try:
-        current_day = get_operational_day_key()
+        now_wib = get_wib_now()
+        current_sessions = get_shift_session_keys(now_wib)
+        current_day = get_operational_day_key(now_wib)
         if os.path.exists(STATE_CACHE_FILE):
             with open(STATE_CACHE_FILE, "r", encoding="utf-8") as f:
                 cached = json.load(f)
             if isinstance(cached, dict):
-                cached_day = cached.get("operational_day")
-                if not cached_day or cached_day != current_day:
-                    data_state["operational_day"] = current_day
-                    save_state_cache()
-                    print(f"[DAILY RESET] Cache lama ({cached_day}) di-reset untuk hari operasional {current_day}.")
-                    return
+                cached_sessions = cached.get("shift_sessions")
+                if not isinstance(cached_sessions, dict):
+                    cached_sessions = dict(current_sessions)
+
                 data_state["operational_day"] = current_day
+                data_state["shift_sessions"] = dict(current_sessions)
                 data_state["gagal_beruntun"] = int(cached.get("gagal_beruntun", 0))
                 data_state["status"] = str(cached.get("status", data_state["status"]))
+
+                expired_shifts = []
                 if isinstance(cached.get("shifts"), dict):
-                    for s_key in ["Shift 1", "Shift 2", "Shift 3"]:
-                        if s_key in cached["shifts"] and isinstance(cached["shifts"][s_key], dict):
-                            data_state["shifts"][s_key]["berhasil"] = int(cached["shifts"][s_key].get("berhasil", 0))
-                            data_state["shifts"][s_key]["gagal"] = int(cached["shifts"][s_key].get("gagal", 0))
+                    for s_key in ("Shift 1", "Shift 2", "Shift 3"):
+                        if cached_sessions.get(s_key) == current_sessions[s_key]:
+                            if s_key in cached["shifts"] and isinstance(cached["shifts"][s_key], dict):
+                                data_state["shifts"][s_key]["berhasil"] = int(cached["shifts"][s_key].get("berhasil", 0))
+                                data_state["shifts"][s_key]["gagal"] = int(cached["shifts"][s_key].get("gagal", 0))
+                        else:
+                            data_state["shifts"][s_key]["berhasil"] = 0
+                            data_state["shifts"][s_key]["gagal"] = 0
+                            expired_shifts.append(s_key)
+
                 if isinstance(cached.get("logs"), list):
-                    data_state["logs"] = cached["logs"][:MAX_LOGS]
-                if cached.get("cache_version") != 2:
-                    cur_shift, _ = get_current_shift_info()
-                    if cur_shift == "Shift 1":
-                        data_state["shifts"]["Shift 2"]["berhasil"] = 0
-                        data_state["shifts"]["Shift 2"]["gagal"] = 0
-                        data_state["shifts"]["Shift 3"]["berhasil"] = 0
-                        data_state["shifts"]["Shift 3"]["gagal"] = 0
-                        data_state["logs"] = [x for x in data_state["logs"] if (x.get("shift") or "Shift 1") == "Shift 1"]
-                    elif cur_shift == "Shift 2":
-                        data_state["shifts"]["Shift 3"]["berhasil"] = 0
-                        data_state["shifts"]["Shift 3"]["gagal"] = 0
-                        data_state["logs"] = [x for x in data_state["logs"] if (x.get("shift") or "Shift 1") != "Shift 3"]
-                    sync_totals_from_shifts()
-                    save_state_cache()
-                    return
+                    data_state["logs"] = [
+                        item for item in cached["logs"][:MAX_LOGS]
+                        if (item.get("shift") or "Shift 1") not in expired_shifts
+                    ]
+
                 sync_totals_from_shifts()
+                if expired_shifts or cached.get("cache_version") != 3:
+                    save_state_cache()
     except Exception:
         pass
 
