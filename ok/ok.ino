@@ -4,6 +4,7 @@
 #include <SPI.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7789.h>
+#include <Preferences.h>
 #include <time.h>
 
 // ================= KONFIGURASI WIFI & HIVEMQ =================
@@ -89,12 +90,53 @@ const unsigned long LONG_PRESS_RESET_MS     = 1500; // Durasi tekan lama (1.5 de
 
 WiFiClientSecure espClient;
 PubSubClient client(espClient);
+Preferences prefs;
+int statusKoneksiTerakhir = -1; // -1=init, 0=WiFi putus (Merah), 1=WiFi OK/MQTT putus (Kuning), 2=Online penuh (Hijau)
 
 // Deklarasi fungsi yang dipanggil di callback
 void setAlarm(bool aktif);
 void perbaruiAngkaLCD();
 void perbaruiStatusBawah(String pesan, uint16_t warna);
+void perbaruiIndikatorKoneksiLCD(bool paksa = false);
 void kirimEventSiklus(String statusTeks);
+void simpanCounterNVS();
+
+// ================= PENYIMPANAN COUNTER KE MEMORI INTERNAL ESP32 (NVS) =================
+void simpanCounterNVS() {
+  prefs.begin("qc_counter", false);
+  prefs.putInt("berhasil", counterBerhasil);
+  prefs.putInt("gagal", counterGagal);
+  prefs.putInt("beruntun", gagalBeruntun);
+  prefs.putString("shift", shiftAktif);
+  prefs.end();
+}
+
+void muatCounterNVS() {
+  prefs.begin("qc_counter", true);
+  int savedBerhasil = prefs.getInt("berhasil", 0);
+  int savedGagal = prefs.getInt("gagal", 0);
+  int savedBeruntun = prefs.getInt("beruntun", 0);
+  String savedShift = prefs.getString("shift", "");
+  prefs.end();
+
+  // Jika ESP32 menyala kembali di shift yang berbeda setelah mati lampu, mulai dari 0 untuk shift baru
+  if (waktuTersinkron && savedShift.length() > 0 && savedShift != shiftAktif) {
+    counterBerhasil = 0;
+    counterGagal = 0;
+    gagalBeruntun = 0;
+    simpanCounterNVS();
+    Serial.println("[NVS] Shift berubah selama mati lampu -> Counter dimulai dari 0 untuk " + shiftAktif);
+  } else {
+    counterBerhasil = savedBerhasil;
+    counterGagal = savedGagal;
+    gagalBeruntun = savedBeruntun;
+    if (!waktuTersinkron && savedShift.length() > 0) {
+      shiftAktif = savedShift;
+    }
+    Serial.printf("[NVS] Data dipulihkan: Berhasil=%d, Gagal=%d, Beruntun=%d, Shift=%s\n",
+                  counterBerhasil, counterGagal, gagalBeruntun, shiftAktif.c_str());
+  }
+}
 
 // ================= PENENTUAN SHIFT BERDASARKAN JAM WIB =================
 String deteksiShiftWIB(int jam) {
@@ -166,6 +208,7 @@ void jalankanMuteAlarm(String pesanLCD, String eventMQTT) {
   gagalBeruntun = 0;
   statusSaatIni = "STANDBY";
   setAlarm(false);
+  simpanCounterNVS();
   perbaruiStatusBawah(pesanLCD, WARNA_KUNING);
   resetMessageUntil = millis() + 1500;
   if (eventMQTT.length() > 0) {
@@ -181,6 +224,7 @@ void jalankanResetPenuh(String pesanLCD, String eventMQTT) {
   windowAktif = false;
   statusSaatIni = "STANDBY";
   setAlarm(false);
+  simpanCounterNVS();
   perbaruiAngkaLCD();
   perbaruiStatusBawah(pesanLCD, WARNA_KUNING);
   resetMessageUntil = millis() + 1500;
@@ -249,6 +293,27 @@ void handleMQTT() {
 }
 
 // ================= FUNGSI TAMPILAN LCD =================
+void perbaruiIndikatorKoneksiLCD(bool paksa) {
+  int statusBaru = 0; // 0 = WiFi putus (Merah)
+  if (WiFi.status() == WL_CONNECTED) {
+    statusBaru = client.connected() ? 2 : 1; // 2 = MQTT Online (Hijau), 1 = WiFi OK / MQTT reconnect (Kuning)
+  }
+
+  if (!paksa && statusBaru == statusKoneksiTerakhir) return;
+  statusKoneksiTerakhir = statusBaru;
+
+  uint16_t warnaDot = WARNA_MERAH;
+  if (statusBaru == 2) {
+    warnaDot = WARNA_HIJAU;
+  } else if (statusBaru == 1) {
+    warnaDot = WARNA_KUNING;
+  }
+
+  // Titik indikator status WiFi/MQTT di header biru (antara "QC COUNTER" dan "SHIFT")
+  tft.fillCircle(175, 18, 7, WARNA_PUTIH);
+  tft.fillCircle(175, 18, 5, warnaDot);
+}
+
 void perbaruiHeaderShiftLCD() {
   tft.fillRect(216, 4, 100, 28, WARNA_BIRU);
   tft.setTextWrap(false);
@@ -340,6 +405,7 @@ void tampilkanDashboardLCD() {
   tft.setTextSize(2);
   tft.setCursor(12, 11);
   tft.print("QC COUNTER");
+  perbaruiIndikatorKoneksiLCD(true);
   perbaruiHeaderShiftLCD();
 
   tft.drawFastHLine(0, 36, 320, WARNA_PUTIH);
@@ -395,6 +461,7 @@ void handlePergantianShift(unsigned long now) {
     statusSaatIni = "STANDBY";
 
     setAlarm(false);
+    simpanCounterNVS();
     perbaruiHeaderShiftLCD();
     perbaruiAngkaLCD();
     perbaruiStatusBawah("GANTI " + shiftAktif + " - RESET", WARNA_CYAN);
@@ -442,6 +509,7 @@ void setup() {
   Serial.println("\nWiFi Terhubung!");
 
   sinkronkanWaktuNTP();
+  muatCounterNVS();
   delay(800);
 
   espClient.setInsecure();
@@ -455,8 +523,9 @@ void setup() {
 void loop() {
   unsigned long now = millis();
 
-  // Kelola koneksi MQTT & heartbeat berkala
+  // Kelola koneksi MQTT & heartbeat berkala + perbarui dot indikator WiFi/MQTT di LCD
   handleMQTT();
+  perbaruiIndikatorKoneksiLCD(false);
 
   // Cek pergantian shift otomatis berdasarkan jam WIB & reset counter lokal saat berganti shift
   handlePergantianShift(now);
@@ -518,6 +587,7 @@ void loop() {
       statusSaatIni = "SAMPLE TERDETEKSI";
 
       setAlarm(false);
+      simpanCounterNVS();
       perbaruiAngkaLCD();
       perbaruiStatusBawah("SAMPLE TERDETEKSI: +1", WARNA_HIJAU);
       kirimEventSiklus("SAMPLE TERDETEKSI");
@@ -537,6 +607,7 @@ void loop() {
         perbaruiStatusBawah("GAGAL (" + String(gagalBeruntun) + "/2)", WARNA_KUNING);
       }
 
+      simpanCounterNVS();
       perbaruiAngkaLCD();
       kirimEventSiklus("GAGAL");
       Serial.println("[TIMEOUT] 3.0s habis tanpa deteksi -> Gagal +1");
