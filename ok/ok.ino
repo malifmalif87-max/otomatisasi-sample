@@ -486,12 +486,12 @@ void tampilkanMenuSettingBatas() {
   tft.drawFastHLine(16, 166, 288, WARNA_ABU);
   tft.setTextColor(WARNA_PUTIH);
   tft.setTextSize(2);
-  tft.setCursor(28, 178);
-  tft.print("KLIK=+1 | TAHAN=OK");
+  tft.setCursor(46, 178);
+  tft.print("PB33:+1 | PB25:-1");
   tft.setTextColor(WARNA_ABU);
   tft.setTextSize(1);
-  tft.setCursor(76, 212);
-  tft.print("AUTO SIMPAN JIKA DIAM 4 DETIK");
+  tft.setCursor(58, 212);
+  tft.print("TAHAN PB33 = SIMPAN (AUTO 4 DETIK)");
 }
 
 void perbaruiHeaderShiftLCD() {
@@ -719,7 +719,7 @@ void loop() {
     perbaruiIndikatorKoneksiLCD(false);
   }
 
-  // 0. Tombol Fisik Setting Batas Alarm di GPIO 33 (Tahan 1s = Masuk/Simpan Menu, Klik = +1)
+  // 0. Tombol Fisik Setting Batas Alarm di GPIO 33 (Tahan 1s = Masuk/Simpan Menu, Klik = +1; saat di menu, Klik GPIO 25 = -1)
   bool btnSetRawLow = (digitalRead(PIN_BTN_SETTING) == LOW);
   if (btnSetRawLow && !btnSetSedangDitekan && (now - lastBtnSetChangeTime >= BUTTON_DEBOUNCE_MS)) {
     lastBtnSetChangeTime = now;
@@ -733,10 +733,13 @@ void loop() {
         modeSettingBatas = true;
         batasSettingSementara = batasGagalAlarm;
         settingLastActivity = now;
+        btnMuteSedangDitekan = false;
+        btnMuteLongTriggered = false;
         tampilkanMenuSettingBatas();
         Serial.println("[SETTING] Masuk mode atur batas gagal alarm via GPIO 33");
       } else {
         modeSettingBatas = false;
+        btnMuteSedangDitekan = false;
         tampilkanDashboardLCD();
         terapkanBatasGagalBaru(batasSettingSementara, "GPIO 33");
       }
@@ -745,15 +748,35 @@ void loop() {
     lastBtnSetChangeTime = now;
     btnSetSedangDitekan = false;
     if (!btnSetLongTriggered && modeSettingBatas) {
-      batasSettingSementara = (batasSettingSementara >= MAX_BATAS_BTN_FISIK) ? 1 : (batasSettingSementara + 1);
+      if (batasSettingSementara < MAX_BATAS_WEB) {
+        batasSettingSementara++;
+      } else {
+        batasSettingSementara = 1;
+      }
       settingLastActivity = now;
       perbaruiAngkaSettingBatas();
     }
   }
 
-  // Auto-simpan & keluar dari mode setting jika tidak ada aktivitas selama 4 detik
+  // Saat berada di dalam Mode Setting: tombol GPIO 25 berfungsi sebagai -1 (Kurangi), lalu auto-simpan jika diam 4 detik
   if (modeSettingBatas) {
-    if (!btnSetSedangDitekan && (now - settingLastActivity >= SETTING_AUTO_SAVE_MS)) {
+    bool btnDecRawLow = (digitalRead(PIN_BTN_MUTE) == LOW);
+    if (btnDecRawLow && !btnMuteSedangDitekan && (now - lastBtnMuteChangeTime >= BUTTON_DEBOUNCE_MS)) {
+      lastBtnMuteChangeTime = now;
+      btnMuteSedangDitekan = true;
+      if (batasSettingSementara > 1) {
+        batasSettingSementara--;
+      } else {
+        batasSettingSementara = 1;
+      }
+      settingLastActivity = now;
+      perbaruiAngkaSettingBatas();
+    } else if (!btnDecRawLow && btnMuteSedangDitekan && (now - lastBtnMuteChangeTime >= BUTTON_DEBOUNCE_MS)) {
+      lastBtnMuteChangeTime = now;
+      btnMuteSedangDitekan = false;
+    }
+
+    if (!btnSetSedangDitekan && !btnMuteSedangDitekan && (now - settingLastActivity >= SETTING_AUTO_SAVE_MS)) {
       modeSettingBatas = false;
       tampilkanDashboardLCD();
       terapkanBatasGagalBaru(batasSettingSementara, "GPIO 33 AUTO");
