@@ -28,8 +28,7 @@ const int   daylightOffset_sec = 0;
 #define TFT_RST          4
 #define PIN_PROX_TURUN  26  // Output optocoupler sensor proximity (active LOW)
 #define PIN_TRIG_MESIN  27  // Sinyal trigger dari mesin via optocoupler (active LOW)
-#define PIN_BTN_RESET   33  // Push button reset fisik (active LOW)
-#define PIN_BTN_MUTE    32  // Push button matikan buzzer/alarm saja (active LOW)
+#define PIN_BTN_MUTE    32  // Tombol tunggal: tekan singkat = mute buzzer, tekan lama = reset counter (active LOW)
 #define PIN_RELAY_ALARM 25  // Output ke Relay Lampu Rotator + Buzzer 24V DC
 
 // Logika Relay (kebanyakan modul relay adalah Active LOW)
@@ -66,14 +65,18 @@ bool prevTriggerState = HIGH;
 unsigned long windowStartTime = 0;
 unsigned long resetMessageUntil = 0;
 
+// State tombol tunggal di GPIO 32 (Short Press = Mute, Long Press = Reset)
+bool btn32SedangDitekan = false;
+bool btn32LongTriggered = false;
+unsigned long btn32PressStart = 0;
+unsigned long lastBtn32ChangeTime = 0;
+
 // Timer Non-Blocking (millis)
 unsigned long lastMqttReconnectAttempt = 0;
 unsigned long lastHeartbeatTime = 0;
 unsigned long lastShiftCheckTime = 0;
 unsigned long lastSensorDebounceTime = 0;
 unsigned long lastTriggerDebounceTime = 0;
-unsigned long lastResetDebounceTime = 0;
-unsigned long lastMuteDebounceTime = 0;
 
 const unsigned long MQTT_RECONNECT_INTERVAL = 3000;
 const unsigned long HEARTBEAT_INTERVAL      = 4000;
@@ -81,7 +84,8 @@ const unsigned long SHIFT_CHECK_INTERVAL    = 2000;
 const unsigned long VALIDATION_WINDOW_MS    = 3000;
 const unsigned long SENSOR_DEBOUNCE_MS      = 150;
 const unsigned long TRIGGER_DEBOUNCE_MS     = 150;
-const unsigned long BUTTON_DEBOUNCE_MS      = 80;
+const unsigned long BUTTON_DEBOUNCE_MS      = 60;
+const unsigned long LONG_PRESS_RESET_MS     = 1500; // Durasi tekan lama (1.5 detik) untuk reset penuh
 
 WiFiClientSecure espClient;
 PubSubClient client(espClient);
@@ -157,6 +161,35 @@ void kirimEventSiklus(String statusTeks) {
   }
 }
 
+// ================= AKSI MUTE & RESET PENUH =================
+void jalankanMuteAlarm(String pesanLCD, String eventMQTT) {
+  gagalBeruntun = 0;
+  statusSaatIni = "STANDBY";
+  setAlarm(false);
+  perbaruiStatusBawah(pesanLCD, WARNA_KUNING);
+  resetMessageUntil = millis() + 1500;
+  if (eventMQTT.length() > 0) {
+    kirimEventSiklus(eventMQTT);
+  }
+  Serial.println("[MUTE] Alarm dimatikan via GPIO 32");
+}
+
+void jalankanResetPenuh(String pesanLCD, String eventMQTT) {
+  counterBerhasil = 0;
+  counterGagal = 0;
+  gagalBeruntun = 0;
+  windowAktif = false;
+  statusSaatIni = "STANDBY";
+  setAlarm(false);
+  perbaruiAngkaLCD();
+  perbaruiStatusBawah(pesanLCD, WARNA_KUNING);
+  resetMessageUntil = millis() + 1500;
+  if (eventMQTT.length() > 0) {
+    kirimEventSiklus(eventMQTT);
+  }
+  Serial.println("[RESET] Counter di-reset penuh via GPIO 32");
+}
+
 // ================= CALLBACK PERINTAH DARI WEB =================
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
   String pesan = "";
@@ -171,23 +204,9 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   Serial.println(pesan);
 
   if (pesan.equalsIgnoreCase("MUTE") || pesan.equalsIgnoreCase("MATIKAN_ALARM")) {
-    gagalBeruntun = 0;
-    statusSaatIni = "STANDBY";
-    setAlarm(false);
-    perbaruiStatusBawah("ALARM MATI DARI WEB", WARNA_KUNING);
-    resetMessageUntil = millis() + 1500;
-    kirimEventSiklus("MUTE WEB");
+    jalankanMuteAlarm("ALARM MATI DARI WEB", "MUTE WEB");
   } else if (pesan.equalsIgnoreCase("RESET") || pesan.equalsIgnoreCase("RESET_COUNTER")) {
-    counterBerhasil = 0;
-    counterGagal = 0;
-    gagalBeruntun = 0;
-    windowAktif = false;
-    statusSaatIni = "STANDBY";
-    setAlarm(false);
-    perbaruiAngkaLCD();
-    perbaruiStatusBawah("RESET DARI WEB", WARNA_KUNING);
-    resetMessageUntil = millis() + 1500;
-    kirimEventSiklus("RESET MANUAL");
+    jalankanResetPenuh("RESET DARI WEB", "RESET MANUAL");
   }
 }
 
@@ -366,7 +385,6 @@ void setup() {
 
   pinMode(PIN_PROX_TURUN, INPUT_PULLUP);
   pinMode(PIN_TRIG_MESIN, INPUT_PULLUP);
-  pinMode(PIN_BTN_RESET, INPUT_PULLUP);
   pinMode(PIN_BTN_MUTE, INPUT_PULLUP);
 
   tft.init(240, 320);
@@ -420,33 +438,24 @@ void loop() {
     perbaruiStatusBawah("STANDBY / TUNGGU TRIG", WARNA_ABU);
   }
 
-  // 1a. Tombol Mute Buzzer Saja (GPIO 32) dengan debounce
-  if (digitalRead(PIN_BTN_MUTE) == LOW && (now - lastMuteDebounceTime >= BUTTON_DEBOUNCE_MS)) {
-    lastMuteDebounceTime = now;
-    gagalBeruntun = 0;
-    statusSaatIni = "STANDBY";
-
-    setAlarm(false);
-    perbaruiStatusBawah("BUZZER DIMATIKAN!", WARNA_KUNING);
-    kirimEventSiklus("MUTE");
-    resetMessageUntil = now + 1000;
-    Serial.println("[MUTE] Alarm dimatikan lewat GPIO 32");
-  }
-
-  // 1b. Tombol Reset Fisik (GPIO 33) dengan debounce
-  if (digitalRead(PIN_BTN_RESET) == LOW && (now - lastResetDebounceTime >= BUTTON_DEBOUNCE_MS)) {
-    lastResetDebounceTime = now;
-    counterBerhasil = 0;
-    counterGagal = 0;
-    gagalBeruntun = 0;
-    windowAktif = false;
-    statusSaatIni = "STANDBY";
-
-    setAlarm(false);
-    perbaruiAngkaLCD();
-    perbaruiStatusBawah("COUNTER DI-RESET!", WARNA_KUNING);
-    kirimEventSiklus("RESET MANUAL");
-    resetMessageUntil = now + 1000;
+  // 1. Tombol Tunggal GPIO 32: Tekan Singkat = Mute Buzzer, Tekan Lama (>=1.5s) = Reset Penuh
+  bool btn32RawLow = (digitalRead(PIN_BTN_MUTE) == LOW);
+  if (btn32RawLow && !btn32SedangDitekan && (now - lastBtn32ChangeTime >= BUTTON_DEBOUNCE_MS)) {
+    lastBtn32ChangeTime = now;
+    btn32SedangDitekan = true;
+    btn32LongTriggered = false;
+    btn32PressStart = now;
+  } else if (btn32SedangDitekan && btn32RawLow && !btn32LongTriggered) {
+    if (now - btn32PressStart >= LONG_PRESS_RESET_MS) {
+      btn32LongTriggered = true;
+      jalankanResetPenuh("COUNTER DI-RESET!", "RESET MANUAL");
+    }
+  } else if (btn32SedangDitekan && !btn32RawLow && (now - lastBtn32ChangeTime >= BUTTON_DEBOUNCE_MS)) {
+    lastBtn32ChangeTime = now;
+    btn32SedangDitekan = false;
+    if (!btn32LongTriggered) {
+      jalankanMuteAlarm("BUZZER DIMATIKAN!", "MUTE");
+    }
   }
 
   // 2. Baca Sinyal Trigger Mesin (GPIO 27, edge falling / aktif LOW) dengan debounce
