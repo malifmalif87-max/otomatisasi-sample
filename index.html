@@ -10,6 +10,8 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <!-- MQTT.js via CDN (Direct WebSocket connection to HiveMQ Cloud for Vercel / GitHub Pages & Web) -->
   <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <!-- ExcelJS via CDN (Native Styled .xlsx Microsoft Excel Export) -->
+  <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
   <!-- Google Fonts: Inter & JetBrains Mono -->
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700;800&display=swap" rel="stylesheet">
   <script>
@@ -457,11 +459,11 @@
           </div>
 
           <div class="flex items-center gap-2">
-            <button onclick="exportCSV()" class="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer active:scale-95">
-              <svg class="w-4 h-4 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <button onclick="exportExcel()" class="px-3.5 py-2 bg-emerald-600/15 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/35 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer active:scale-95">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path>
               </svg>
-              Export CSV
+              Export Excel (.xlsx)
             </button>
             <button onclick="openResetModal()" class="px-3.5 py-2 bg-red-500/10 hover:bg-red-600 text-red-400 hover:text-white border border-red-500/30 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer active:scale-95">
               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -2046,34 +2048,19 @@
       showToast('Seluruh data counter, rekap 3 shift & riwayat log berhasil di-reset.', 'info');
     }
 
-    // ================= EXPORT REKAP 3 SHIFT & LOG TO CSV =================
+    // ================= EXPORT LAPORAN MICROSOFT EXCEL (.XLSX) RAPI (2 SHEET) =================
     function csvEscape(value) {
       const str = String(value === undefined || value === null ? '' : value);
       return `"${str.replace(/"/g, '""')}"`;
     }
 
-    function exportCSV() {
-      syncTotalsFromShifts();
-      const totalSemua = countBerhasil + countGagal;
-      if (logs.length === 0 && totalSemua === 0) {
-        showToast('Belum ada data sampling untuk diunduh.', 'error');
-        return;
-      }
-
-      const { timeStr, dateStr } = getWibDateParts();
+    function exportCSVFallback(shiftMeta, exportLogs, dateStr, timeStr, totalSemua, totalRate, dateStamp) {
       const rows = [];
-
       rows.push(['LAPORAN MONITORING OTOMATISASI SAMPLING (3 SHIFT)']);
       rows.push(['Waktu Export (WIB)', `${dateStr} ${timeStr} WIB`]);
       rows.push([]);
       rows.push(['REKAPITULASI PER SHIFT']);
-      rows.push(['Shift', 'Jam Operasional', 'Periode', 'Sampling Berhasil', 'Sampling Gagal', 'Total Siklus', 'Estimasi Karung', 'Keandalan']);
-
-      const shiftMeta = [
-        { key: 'Shift 1', label: 'Shift 1 (Pagi)', jam: '07:00 - 15:00 WIB' },
-        { key: 'Shift 2', label: 'Shift 2 (Sore)', jam: '15:00 - 23:00 WIB' },
-        { key: 'Shift 3', label: 'Shift 3 (Malam)', jam: '23:00 - 07:00 WIB' }
-      ];
+      rows.push(['Shift', 'Jam Operasional', 'Periode', 'Berhasil', 'Gagal', 'Total Siklus', 'Estimasi Karung', 'Keandalan (%)']);
 
       shiftMeta.forEach(({ key, label, jam }) => {
         const sObj = shiftsData[key] || { berhasil: 0, gagal: 0 };
@@ -2081,42 +2068,359 @@
         const g = Number(sObj.gagal) || 0;
         const tot = b + g;
         const rate = tot > 0 ? ((b / tot) * 100).toFixed(1) + '%' : '0.0%';
-        const periode = currentShiftSessions[key] === currentOperationalDay ? 'Hari Ini' : 'Sesi Sebelumnya';
+        const periode = currentShiftSessions[key] === currentOperationalDay ? 'Hari Ini' : 'Sesi Lalu';
         rows.push([label, jam, periode, b, g, tot, tot * 100, rate]);
       });
 
-      const totalRate = totalSemua > 0 ? ((countBerhasil / totalSemua) * 100).toFixed(1) + '%' : '0.0%';
       rows.push(['TOTAL HARI INI (SEJAK 07:00 WIB)', '07:00 - 07:00 WIB', currentOperationalDay, countBerhasil, countGagal, totalSemua, totalSemua * 100, totalRate]);
-
       rows.push([]);
       rows.push(['LOG AKTIVITAS SAMPLING REAL-TIME']);
-      rows.push(['Waktu (WIB)', 'Shift', 'Siklus Ke-', 'Respon Sensor', 'Status Validasi']);
-
-      const filteredExportLogs = currentShiftFilter === 'ALL'
-        ? logs
-        : logs.filter(item => (item.shift || 'Shift 1') === currentShiftFilter);
-
-      const exportLogs = filteredExportLogs.length > 0 ? filteredExportLogs : logs;
-      exportLogs.forEach(row => {
-        const shiftCol = row.shift || 'Shift 1';
-        rows.push([row.waktu || '-', shiftCol, row.siklus || '-', row.respon || '-', row.status || '-']);
+      rows.push(['No', 'Waktu (WIB)', 'Shift', 'Siklus Ke-', 'Respon Sensor', 'Status Validasi']);
+      exportLogs.forEach((row, idx) => {
+        rows.push([idx + 1, row.waktu || '-', row.shift || 'Shift 1', row.siklus || '-', row.respon || '-', row.status || '-']);
       });
 
-      // Gunakan Blob + UTF-8 BOM agar karakter '#' pada "#1 (100 Karung)" tidak memotong file CSV
-      const csvText = '\uFEFF' + rows.map(r => r.map(csvEscape).join(',')).join('\r\n');
+      // Pakai delimiter titik koma (;) + sep=; agar Excel regional Indonesia otomatis memecah kolom
+      const csvText = '\uFEFFsep=;\r\n' + rows.map(r => r.map(csvEscape).join(';')).join('\r\n');
       const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
       const blobUrl = URL.createObjectURL(blob);
-
       const link = document.createElement('a');
-      const dateStamp = getOperationalDayKeyWIB();
       link.setAttribute('href', blobUrl);
       link.setAttribute('download', `Laporan_Otomatisasi_Sampling_3Shift_${dateStamp}.csv`);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
       setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+    }
 
-      showToast('Laporan CSV lengkap (Rekap 3 Shift + Log) berhasil diunduh.', 'success');
+    async function exportExcel() {
+      syncTotalsFromShifts();
+      const totalSemua = countBerhasil + countGagal;
+      const anyShiftHasData = ['Shift 1', 'Shift 2', 'Shift 3'].some(
+        k => ((Number(shiftsData[k] && shiftsData[k].berhasil) || 0) + (Number(shiftsData[k] && shiftsData[k].gagal) || 0)) > 0
+      );
+
+      if (logs.length === 0 && !anyShiftHasData) {
+        showToast('Belum ada data sampling untuk diunduh.', 'error');
+        return;
+      }
+
+      const { timeStr, dateStr } = getWibDateParts();
+      const dateStamp = getOperationalDayKeyWIB();
+      const totalRate = totalSemua > 0 ? ((countBerhasil / totalSemua) * 100).toFixed(1) + '%' : '0.0%';
+
+      const shiftMeta = [
+        { key: 'Shift 1', label: 'Shift 1 (Pagi)', jam: '07:00 - 15:00 WIB' },
+        { key: 'Shift 2', label: 'Shift 2 (Sore)', jam: '15:00 - 23:00 WIB' },
+        { key: 'Shift 3', label: 'Shift 3 (Malam)', jam: '23:00 - 07:00 WIB' }
+      ];
+
+      const filteredExportLogs = currentShiftFilter === 'ALL'
+        ? logs
+        : logs.filter(item => (item.shift || 'Shift 1') === currentShiftFilter);
+      const exportLogs = filteredExportLogs.length > 0 ? filteredExportLogs : logs;
+
+      // Fallback ke CSV jika ExcelJS CDN sedang tidak tersedia (offline)
+      if (typeof ExcelJS === 'undefined') {
+        exportCSVFallback(shiftMeta, exportLogs, dateStr, timeStr, totalSemua, totalRate, dateStamp);
+        showToast('Mode offline: laporan diunduh sebagai CSV rapi.', 'info');
+        return;
+      }
+
+      try {
+        const workbook = new ExcelJS.Workbook();
+        workbook.creator = 'Otomatisasi Sampling SCADA';
+        workbook.created = new Date();
+
+        const thinBorder = {
+          top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          right: { style: 'thin', color: { argb: 'FFCBD5E1' } }
+        };
+
+        // ==================== SHEET 1: REKAP 3 SHIFT ====================
+        const wsRekap = workbook.addWorksheet('Rekap 3 Shift', {
+          views: [{ showGridLines: true }]
+        });
+
+        wsRekap.columns = [
+          { width: 24 },
+          { width: 20 },
+          { width: 15 },
+          { width: 14 },
+          { width: 14 },
+          { width: 14 },
+          { width: 18 },
+          { width: 16 }
+        ];
+
+        // Judul Utama
+        wsRekap.mergeCells('A1:H1');
+        const titleCell = wsRekap.getCell('A1');
+        titleCell.value = 'LAPORAN MONITORING OTOMATISASI SAMPLING (3 SHIFT)';
+        titleCell.font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
+        titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+        titleCell.alignment = { vertical: 'middle', horizontal: 'center' };
+        wsRekap.getRow(1).height = 30;
+
+        wsRekap.mergeCells('A2:H2');
+        const subTitleCell = wsRekap.getCell('A2');
+        subTitleCell.value = 'Feed Mill — Line Bagging 01  |  Validasi Sensor Proximity (Window 3.0 Detik)';
+        subTitleCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FFE2E8F0' } };
+        subTitleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+        subTitleCell.alignment = { vertical: 'middle', horizontal: 'center' };
+        wsRekap.getRow(2).height = 20;
+
+        wsRekap.getRow(3).height = 10;
+
+        // Blok Informasi Laporan
+        const infoRows = [
+          ['Hari Operasional', `${currentOperationalDay} (07:00 WIB - 07:00 WIB)`],
+          ['Waktu Export', `${dateStr}, ${timeStr} WIB`],
+          ['Shift Aktif Saat Ini', `${activeShiftName} (${activeShiftHours})`]
+        ];
+        infoRows.forEach((info, i) => {
+          const rNum = 4 + i;
+          wsRekap.mergeCells(`B${rNum}:D${rNum}`);
+          const lbl = wsRekap.getCell(`A${rNum}`);
+          const val = wsRekap.getCell(`B${rNum}`);
+          lbl.value = info[0];
+          lbl.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF334155' } };
+          lbl.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+          lbl.border = thinBorder;
+          val.value = info[1];
+          val.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
+          for (let c = 2; c <= 4; c++) {
+            wsRekap.getRow(rNum).getCell(c).border = thinBorder;
+          }
+          wsRekap.getRow(rNum).height = 20;
+        });
+
+        wsRekap.getRow(7).height = 12;
+
+        // Sub-judul Tabel Rekap
+        wsRekap.mergeCells('A8:H8');
+        const secCell = wsRekap.getCell('A8');
+        secCell.value = 'REKAPITULASI PERFORMA PER SHIFT';
+        secCell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+        secCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1D4ED8' } };
+        secCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+        wsRekap.getRow(8).height = 24;
+
+        // Header Kolom Tabel Rekap
+        const rekapHeaders = ['Shift', 'Jam Operasional', 'Periode', 'Berhasil', 'Gagal', 'Total Siklus', 'Estimasi Karung', 'Keandalan (%)'];
+        const hdrRow = wsRekap.getRow(9);
+        hdrRow.height = 24;
+        rekapHeaders.forEach((text, idx) => {
+          const cell = hdrRow.getCell(idx + 1);
+          cell.value = text;
+          cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF334155' } };
+          cell.alignment = { vertical: 'middle', horizontal: 'center' };
+          cell.border = thinBorder;
+        });
+
+        // Isi Baris Shift 1, Shift 2, Shift 3
+        shiftMeta.forEach(({ key, label, jam }, idx) => {
+          const rNum = 10 + idx;
+          const sObj = shiftsData[key] || { berhasil: 0, gagal: 0 };
+          const b = Number(sObj.berhasil) || 0;
+          const g = Number(sObj.gagal) || 0;
+          const tot = b + g;
+          const rateNum = tot > 0 ? (b / tot) : 0;
+          const isToday = currentShiftSessions[key] === currentOperationalDay;
+          const periode = isToday ? 'Hari Ini' : 'Sesi Lalu';
+
+          const row = wsRekap.getRow(rNum);
+          row.height = 22;
+          const values = [label, jam, periode, b, g, tot, tot * 100, rateNum];
+          values.forEach((v, cIdx) => {
+            const cell = row.getCell(cIdx + 1);
+            cell.value = v;
+            cell.border = thinBorder;
+            cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
+
+            if (cIdx === 0) {
+              cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+              cell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+            } else if (cIdx === 1) {
+              cell.alignment = { vertical: 'middle', horizontal: 'center' };
+            } else if (cIdx === 2) {
+              cell.alignment = { vertical: 'middle', horizontal: 'center' };
+              cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: isToday ? 'FF1D4ED8' : 'FF64748B' } };
+              cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: isToday ? 'FFDBEAFE' : 'FFF1F5F9' } };
+            } else if (cIdx === 3) {
+              cell.alignment = { vertical: 'middle', horizontal: 'center' };
+              cell.numFmt = '#,##0';
+              cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF047857' } };
+            } else if (cIdx === 4) {
+              cell.alignment = { vertical: 'middle', horizontal: 'center' };
+              cell.numFmt = '#,##0';
+              cell.font = { name: 'Calibri', size: 10, bold: g > 0, color: { argb: g > 0 ? 'FFB91C1C' : 'FF475569' } };
+            } else if (cIdx === 5 || cIdx === 6) {
+              cell.alignment = { vertical: 'middle', horizontal: 'center' };
+              cell.numFmt = '#,##0';
+            } else if (cIdx === 7) {
+              cell.alignment = { vertical: 'middle', horizontal: 'center' };
+              cell.numFmt = '0.0%';
+              cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: tot === 0 ? 'FF64748B' : (rateNum >= 0.98 ? 'FF047857' : 'FFB45309') } };
+            }
+          });
+        });
+
+        // Baris Total Hari Ini (sama persis dengan 4 KPI besar)
+        const totalRow = wsRekap.getRow(13);
+        totalRow.height = 25;
+        const totalRateNum = totalSemua > 0 ? (countBerhasil / totalSemua) : 0;
+        const totalValues = ['TOTAL HARI INI', 'Sejak 07:00 WIB', currentOperationalDay, countBerhasil, countGagal, totalSemua, totalSemua * 100, totalRateNum];
+        totalValues.forEach((v, cIdx) => {
+          const cell = totalRow.getCell(cIdx + 1);
+          cell.value = v;
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFF6FF' } };
+          cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF1E3A8A' } };
+          cell.border = {
+            top: { style: 'medium', color: { argb: 'FF1D4ED8' } },
+            bottom: { style: 'double', color: { argb: 'FF1D4ED8' } },
+            left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+            right: { style: 'thin', color: { argb: 'FFCBD5E1' } }
+          };
+          cell.alignment = { vertical: 'middle', horizontal: cIdx === 0 ? 'left' : 'center', indent: cIdx === 0 ? 1 : 0 };
+          if (cIdx >= 3 && cIdx <= 6) cell.numFmt = '#,##0';
+          if (cIdx === 7) cell.numFmt = '0.0%';
+        });
+
+        // Catatan Kaki
+        wsRekap.mergeCells('A15:H15');
+        const noteCell = wsRekap.getCell('A15');
+        noteCell.value = 'Catatan: "TOTAL HARI INI" hanya menjumlahkan shift yang masuk hari operasional berjalan (reset pukul 07:00 WIB). Shift bertanda "Sesi Lalu" menampilkan hasil shift sebelumnya agar tetap dapat ditinjau.';
+        noteCell.font = { name: 'Calibri', size: 9, italic: true, color: { argb: 'FF64748B' } };
+        noteCell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+        wsRekap.getRow(15).height = 28;
+
+        // ==================== SHEET 2: LOG AKTIVITAS ====================
+        const wsLog = workbook.addWorksheet('Log Aktivitas', {
+          views: [{ state: 'frozen', ySplit: 4, showGridLines: true }]
+        });
+
+        wsLog.columns = [
+          { width: 7 },
+          { width: 15 },
+          { width: 13 },
+          { width: 24 },
+          { width: 40 },
+          { width: 18 }
+        ];
+
+        wsLog.mergeCells('A1:F1');
+        const logTitle = wsLog.getCell('A1');
+        logTitle.value = 'LOG AKTIVITAS SAMPLING REAL-TIME';
+        logTitle.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+        logTitle.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+        logTitle.alignment = { vertical: 'middle', horizontal: 'center' };
+        wsLog.getRow(1).height = 28;
+
+        wsLog.mergeCells('A2:F2');
+        const logSub = wsLog.getCell('A2');
+        const filterLabel = currentShiftFilter === 'ALL' ? 'Semua Shift' : currentShiftFilter;
+        logSub.value = `Waktu Export: ${dateStr}, ${timeStr} WIB  |  Filter: ${filterLabel}  |  Jumlah Rekaman: ${exportLogs.length}`;
+        logSub.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FFE2E8F0' } };
+        logSub.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+        logSub.alignment = { vertical: 'middle', horizontal: 'center' };
+        wsLog.getRow(2).height = 20;
+
+        wsLog.getRow(3).height = 8;
+
+        const logHeaders = ['No', 'Waktu (WIB)', 'Shift', 'Siklus Ke-', 'Respon Sensor', 'Status Validasi'];
+        const logHdrRow = wsLog.getRow(4);
+        logHdrRow.height = 24;
+        logHeaders.forEach((text, idx) => {
+          const cell = logHdrRow.getCell(idx + 1);
+          cell.value = text;
+          cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1D4ED8' } };
+          cell.alignment = { vertical: 'middle', horizontal: 'center' };
+          cell.border = thinBorder;
+        });
+
+        wsLog.autoFilter = 'A4:F4';
+
+        if (exportLogs.length === 0) {
+          wsLog.mergeCells('A5:F5');
+          const emptyCell = wsLog.getCell('A5');
+          emptyCell.value = 'Belum ada rekaman log aktivitas pada sesi ini.';
+          emptyCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF64748B' } };
+          emptyCell.alignment = { vertical: 'middle', horizontal: 'center' };
+          wsLog.getRow(5).height = 24;
+        } else {
+          exportLogs.forEach((item, idx) => {
+            const rNum = 5 + idx;
+            const row = wsLog.getRow(rNum);
+            row.height = 21;
+            const isSuccess = item.status === 'BERHASIL';
+            const zebraBg = idx % 2 === 1 ? 'FFF8FAFC' : 'FFFFFFFF';
+            const vals = [
+              idx + 1,
+              item.waktu || '-',
+              item.shift || 'Shift 1',
+              item.siklus || '-',
+              item.respon || '-',
+              isSuccess ? 'BERHASIL' : 'GAGAL / MACET'
+            ];
+
+            vals.forEach((v, cIdx) => {
+              const cell = row.getCell(cIdx + 1);
+              cell.value = v;
+              cell.border = thinBorder;
+              cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
+              cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebraBg } };
+
+              if (cIdx === 0 || cIdx === 1 || cIdx === 2) {
+                cell.alignment = { vertical: 'middle', horizontal: 'center' };
+              } else if (cIdx === 3 || cIdx === 4) {
+                cell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+              } else if (cIdx === 5) {
+                cell.alignment = { vertical: 'middle', horizontal: 'center' };
+                cell.font = {
+                  name: 'Calibri',
+                  size: 10,
+                  bold: true,
+                  color: { argb: isSuccess ? 'FF065F46' : 'FF991B1B' }
+                };
+                cell.fill = {
+                  type: 'pattern',
+                  pattern: 'solid',
+                  fgColor: { argb: isSuccess ? 'FFD1FAE5' : 'FFFEE2E2' }
+                };
+              }
+            });
+          });
+        }
+
+        const buffer = await workbook.xlsx.writeBuffer();
+        const blob = new Blob([buffer], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        });
+        const blobUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.setAttribute('href', blobUrl);
+        link.setAttribute('download', `Laporan_Otomatisasi_Sampling_3Shift_${dateStamp}.xlsx`);
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+
+        showToast('Laporan Excel (.xlsx) rapi dengan 2 sheet berhasil diunduh.', 'success');
+      } catch (err) {
+        console.error('[Export Excel Error]:', err);
+        exportCSVFallback(shiftMeta, exportLogs, dateStr, timeStr, totalSemua, totalRate, dateStamp);
+        showToast('Laporan diunduh dalam format CSV cadangan.', 'info');
+      }
+    }
+
+    // Alias kompatibilitas jika ada pemanggilan lama
+    function exportCSV() {
+      exportExcel();
     }
 
     // ================= INITIALIZATION =================
