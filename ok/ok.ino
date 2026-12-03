@@ -29,8 +29,8 @@ const int   daylightOffset_sec = 0;
 #define TFT_RST          4
 #define PIN_PROX_TURUN  26  // Output optocoupler sensor proximity (active LOW)
 #define PIN_TRIG_MESIN  27  // Sinyal trigger dari mesin via optocoupler (active LOW)
-#define PIN_BTN_MUTE    32  // Tombol tunggal: tekan singkat = mute buzzer, tekan lama = reset counter (active LOW)
-#define PIN_RELAY_ALARM 25  // Output ke Relay Lampu Rotator + Buzzer 24V DC
+#define PIN_BTN_MUTE    25  // Tombol tunggal: tekan singkat = mute buzzer, tekan lama = reset counter (active LOW)
+#define PIN_RELAY_ALARM 32  // Output ke Relay Lampu Rotator + Buzzer 24V DC
 
 // Logika Relay (kebanyakan modul relay adalah Active LOW)
 // Tukar menjadi HIGH dan LOW jika modul relay Anda bertipe Active HIGH
@@ -66,11 +66,11 @@ bool prevTriggerState = HIGH;
 unsigned long windowStartTime = 0;
 unsigned long resetMessageUntil = 0;
 
-// State tombol tunggal di GPIO 32 (Short Press = Mute, Long Press = Reset)
-bool btn32SedangDitekan = false;
-bool btn32LongTriggered = false;
-unsigned long btn32PressStart = 0;
-unsigned long lastBtn32ChangeTime = 0;
+// State tombol tunggal di GPIO 25 (Short Press = Mute, Long Press = Reset)
+bool btnMuteSedangDitekan = false;
+bool btnMuteLongTriggered = false;
+unsigned long btnMutePressStart = 0;
+unsigned long lastBtnMuteChangeTime = 0;
 
 // Timer Non-Blocking (millis)
 unsigned long lastWifiReconnectAttempt = 0;
@@ -256,7 +256,7 @@ void jalankanMuteAlarm(String pesanLCD, String eventMQTT) {
   if (eventMQTT.length() > 0) {
     kirimEventSiklus(eventMQTT);
   }
-  Serial.println("[MUTE] Alarm dimatikan via GPIO 32");
+  Serial.println("[MUTE] Alarm dimatikan via tombol/web");
 }
 
 void jalankanResetPenuh(String pesanLCD, String eventMQTT) {
@@ -273,7 +273,7 @@ void jalankanResetPenuh(String pesanLCD, String eventMQTT) {
   if (eventMQTT.length() > 0) {
     kirimEventSiklus(eventMQTT);
   }
-  Serial.println("[RESET] Counter di-reset penuh via GPIO 32");
+  Serial.println("[RESET] Counter di-reset penuh via tombol/web");
 }
 
 // ================= CALLBACK PERINTAH DARI WEB =================
@@ -616,22 +616,22 @@ void loop() {
     tampilkanStatusStandby();
   }
 
-  // 1. Tombol Tunggal GPIO 32: Tekan Singkat = Mute Buzzer, Tekan Lama (>=1.5s) = Reset Penuh
-  bool btn32RawLow = (digitalRead(PIN_BTN_MUTE) == LOW);
-  if (btn32RawLow && !btn32SedangDitekan && (now - lastBtn32ChangeTime >= BUTTON_DEBOUNCE_MS)) {
-    lastBtn32ChangeTime = now;
-    btn32SedangDitekan = true;
-    btn32LongTriggered = false;
-    btn32PressStart = now;
-  } else if (btn32SedangDitekan && btn32RawLow && !btn32LongTriggered) {
-    if (now - btn32PressStart >= LONG_PRESS_RESET_MS) {
-      btn32LongTriggered = true;
+  // 1. Tombol Tunggal GPIO 25: Tekan Singkat = Mute Buzzer, Tekan Lama (>=1.5s) = Reset Penuh
+  bool btnMuteRawLow = (digitalRead(PIN_BTN_MUTE) == LOW);
+  if (btnMuteRawLow && !btnMuteSedangDitekan && (now - lastBtnMuteChangeTime >= BUTTON_DEBOUNCE_MS)) {
+    lastBtnMuteChangeTime = now;
+    btnMuteSedangDitekan = true;
+    btnMuteLongTriggered = false;
+    btnMutePressStart = now;
+  } else if (btnMuteSedangDitekan && btnMuteRawLow && !btnMuteLongTriggered) {
+    if (now - btnMutePressStart >= LONG_PRESS_RESET_MS) {
+      btnMuteLongTriggered = true;
       jalankanResetPenuh("COUNTER DI-RESET!", "RESET MANUAL");
     }
-  } else if (btn32SedangDitekan && !btn32RawLow && (now - lastBtn32ChangeTime >= BUTTON_DEBOUNCE_MS)) {
-    lastBtn32ChangeTime = now;
-    btn32SedangDitekan = false;
-    if (!btn32LongTriggered) {
+  } else if (btnMuteSedangDitekan && !btnMuteRawLow && (now - lastBtnMuteChangeTime >= BUTTON_DEBOUNCE_MS)) {
+    lastBtnMuteChangeTime = now;
+    btnMuteSedangDitekan = false;
+    if (!btnMuteLongTriggered) {
       jalankanMuteAlarm("BUZZER DIMATIKAN!", "MUTE");
     }
   }
