@@ -139,8 +139,53 @@
         </div>
       </div>
       <span class="text-[11px] font-mono text-emerald-400/90 bg-emerald-950/60 px-3 py-1 rounded-lg border border-emerald-500/20">
-        Strobo &amp; Buzzer 24V: OFF
+        Strobo &amp; Buzzer 24V: OFF (Batas: <strong id="normal-panel-limit">2</strong>x)
       </span>
+    </section>
+
+    <!-- MENU PENGATURAN BATAS GAGAL ALARM (SINKRON DUA ARAH WEB <-> ESP32 GPIO 33) -->
+    <section class="glass-panel rounded-2xl p-3.5 sm:p-4 border border-slate-700/80 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"></path>
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path>
+          </svg>
+        </div>
+        <div>
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs font-bold uppercase tracking-wider text-slate-100">Pengaturan Batas Gagal Alarm</span>
+            <span id="badge-active-limit" class="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 font-mono text-[11px] font-bold">
+              Aktif: 2x Beruntun
+            </span>
+          </div>
+          <p class="text-[11px] text-slate-400 mt-0.5">
+            Atur berapa kali gagal berturut-turut (1–99) hingga Alarm 24V menyala. Tersimpan permanen di ESP32 &amp; bisa juga diatur lewat tombol fisik GPIO 33.
+          </p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 w-full lg:w-auto justify-end">
+        <!-- Quick Preset Buttons -->
+        <div class="flex items-center gap-1">
+          <button onclick="setAlarmLimitPreset(1)" data-limit-preset="1" class="px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer">1x</button>
+          <button onclick="setAlarmLimitPreset(2)" data-limit-preset="2" class="px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/50 transition cursor-pointer">2x</button>
+          <button onclick="setAlarmLimitPreset(3)" data-limit-preset="3" class="px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer">3x</button>
+          <button onclick="setAlarmLimitPreset(5)" data-limit-preset="5" class="px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer">5x</button>
+          <button onclick="setAlarmLimitPreset(10)" data-limit-preset="10" class="px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer">10x</button>
+        </div>
+
+        <!-- Stepper +/- & Custom Number Input -->
+        <div class="flex items-center rounded-xl bg-slate-950/90 border border-slate-700 overflow-hidden">
+          <button onclick="stepAlarmLimit(-1)" class="px-2.5 py-1.5 text-slate-300 hover:bg-slate-800 hover:text-white font-bold text-sm transition cursor-pointer" title="Kurangi 1">−</button>
+          <input id="input-batas-alarm" type="number" min="1" max="99" value="2" class="w-12 bg-transparent text-center font-mono font-bold text-sm text-white focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none" />
+          <button onclick="stepAlarmLimit(1)" class="px-2.5 py-1.5 text-slate-300 hover:bg-slate-800 hover:text-white font-bold text-sm transition cursor-pointer" title="Tambah 1">+</button>
+        </div>
+
+        <button onclick="applyAlarmLimitSetting()" class="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-extrabold uppercase tracking-wider shadow-lg shadow-amber-500/20 transition cursor-pointer active:scale-95">
+          Simpan ke ESP32
+        </button>
+      </div>
     </section>
 
     <!-- CRITICAL 24V ALARM WARNING BANNER (SHOWN WHEN ALARM IS ACTIVE >= 2x CONSECUTIVE FAILURES) -->
@@ -243,7 +288,7 @@
         <div class="mt-4 pt-3 border-t border-slate-800/80 flex items-center justify-between text-xs">
           <span class="text-slate-400">Timeout 3s / Tersumbat</span>
           <span id="streak-gagal-pill" class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono font-semibold text-[11px] border border-slate-700">
-            Beruntun: <span id="val-gagal-beruntun">0</span>/2
+            Beruntun: <span id="val-gagal-beruntun">0</span>/<span id="val-batas-alarm">2</span>
           </span>
         </div>
       </div>
@@ -667,7 +712,7 @@
     let elapsedMs = 0;
     const WINDOW_MS = 3000;
     const MAX_LOGS = 100;
-    const BATAS_GAGAL_ALARM = 2;
+    let BATAS_GAGAL_ALARM = 2;
 
     // ================= PENENTUAN SHIFT & AUTO-RESET PER-SHIFT OTOMATIS (WIB / ASIA/JAKARTA) =================
     function getOperationalDayKeyWIB(nowMs = Date.now()) {
@@ -812,6 +857,7 @@
           cache_version: 3,
           operational_day: currentOperationalDay,
           shift_sessions: currentShiftSessions,
+          batas_alarm: BATAS_GAGAL_ALARM,
           berhasil: countBerhasil,
           gagal: countGagal,
           gagal_beruntun: gagalBeruntun,
@@ -840,6 +886,12 @@
 
         const expiredShifts = [];
         gagalBeruntun = Number(parsed.gagal_beruntun) || 0;
+        if (parsed.batas_alarm !== undefined) {
+          const parsedLimit = parseInt(parsed.batas_alarm, 10);
+          if (!isNaN(parsedLimit) && parsedLimit >= 1 && parsedLimit <= 99) {
+            BATAS_GAGAL_ALARM = parsedLimit;
+          }
+        }
 
         if (parsed.shifts && typeof parsed.shifts === 'object') {
           ['Shift 1', 'Shift 2', 'Shift 3'].forEach(k => {
@@ -1021,6 +1073,87 @@
         modal.classList.remove('flex');
       }
       alarmModalDismissedForStreak = true;
+    }
+
+    // ================= PENGATURAN BATAS GAGAL ALARM (WEB <-> ESP32) =================
+    function updateAlarmLimitUI() {
+      const inputEl = document.getElementById('input-batas-alarm');
+      const badgeEl = document.getElementById('badge-active-limit');
+      const pillLimitEl = document.getElementById('val-batas-alarm');
+      const normalLimitEl = document.getElementById('normal-panel-limit');
+
+      if (inputEl && document.activeElement !== inputEl) {
+        inputEl.value = BATAS_GAGAL_ALARM;
+      }
+      if (badgeEl) badgeEl.innerText = `Aktif: ${BATAS_GAGAL_ALARM}x Beruntun`;
+      if (pillLimitEl) pillLimitEl.innerText = BATAS_GAGAL_ALARM;
+      if (normalLimitEl) normalLimitEl.innerText = BATAS_GAGAL_ALARM;
+
+      document.querySelectorAll('[data-limit-preset]').forEach(btn => {
+        const val = Number(btn.getAttribute('data-limit-preset'));
+        if (val === BATAS_GAGAL_ALARM) {
+          btn.className = 'px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/50 transition cursor-pointer';
+        } else {
+          btn.className = 'px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer';
+        }
+      });
+    }
+
+    function stepAlarmLimit(delta) {
+      const inputEl = document.getElementById('input-batas-alarm');
+      if (!inputEl) return;
+      const cur = parseInt(inputEl.value, 10) || BATAS_GAGAL_ALARM;
+      const next = Math.max(1, Math.min(99, cur + delta));
+      inputEl.value = next;
+    }
+
+    function setAlarmLimitPreset(val) {
+      const inputEl = document.getElementById('input-batas-alarm');
+      if (inputEl) inputEl.value = val;
+      applyAlarmLimitSetting();
+    }
+
+    async function applyAlarmLimitSetting() {
+      const inputEl = document.getElementById('input-batas-alarm');
+      if (!inputEl) return;
+      const rawVal = parseInt(inputEl.value, 10);
+      if (isNaN(rawVal) || rawVal < 1 || rawVal > 99) {
+        showToast('Masukkan angka batas gagal antara 1 sampai 99.', 'error');
+        inputEl.value = BATAS_GAGAL_ALARM;
+        return;
+      }
+
+      BATAS_GAGAL_ALARM = rawVal;
+      inputEl.value = rawVal;
+      updateAlarmLimitUI();
+      if (gagalBeruntun < BATAS_GAGAL_ALARM) {
+        lastBackendStatus = 'STANDBY — MENUNGGU KELIPATAN 100';
+        setStatusBanner('STANDBY', lastBackendStatus);
+      }
+      updateConsecutiveAlarmUI(gagalBeruntun, lastBackendStatus);
+      saveLocalStateCache();
+
+      let sentViaBackend = false;
+      if (!IS_CLOUD_WEB) {
+        try {
+          const res = await fetch(`${API_BASE}/api/set_limit`, {
+            method: 'POST',
+            cache: 'no-store',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ batas_alarm: rawVal })
+          });
+          if (res.ok) {
+            const result = await res.json().catch(() => ({}));
+            sentViaBackend = Boolean(result.mqtt_cmd_sent);
+          }
+        } catch (err) {}
+      }
+
+      if (!sentViaBackend) {
+        publishMqttCommand(`SET_LIMIT:${rawVal}`);
+      }
+
+      showToast(`Batas alarm diatur ke ${rawVal}x gagal beruntun & dikirim ke ESP32.`, 'success');
     }
 
     // Matikan alarm saja di web TANPA menghapus data counter maupun tabel log (+ kirim perintah MUTE ke ESP32)
@@ -1537,6 +1670,17 @@
           const inBerhasil = 'berhasil' in payload ? Number(payload.berhasil) : null;
           const inGagal = 'gagal' in payload ? Number(payload.gagal) : null;
 
+          // Sinkronkan batas gagal alarm jika dikirim dari ESP32 (heartbeat / setting tombol fisik GPIO 33)
+          if ('batas_alarm' in payload) {
+            const espLimit = parseInt(payload.batas_alarm, 10);
+            if (!isNaN(espLimit) && espLimit >= 1 && espLimit <= 99 && espLimit !== BATAS_GAGAL_ALARM) {
+              BATAS_GAGAL_ALARM = espLimit;
+              updateAlarmLimitUI();
+              updateConsecutiveAlarmUI(gagalBeruntun, lastBackendStatus);
+              saveLocalStateCache();
+            }
+          }
+
           const isHeartbeat = (
             payload.heartbeat === true
             || [1, 'true', 'True', '1'].includes(payload.heartbeat)
@@ -1645,6 +1789,19 @@
 
             refreshUI();
             saveLocalStateCache();
+            return;
+          }
+
+          // Konfirmasi perubahan batas alarm dari ESP32 (tombol fisik GPIO 33 atau respon web)
+          if (upperStatus.includes('BATAS') || upperStatus.includes('LIMIT')) {
+            updateAlarmLimitUI();
+            if (gagalBeruntun < BATAS_GAGAL_ALARM) {
+              lastBackendStatus = 'STANDBY — MENUNGGU KELIPATAN 100';
+              setStatusBanner('STANDBY', lastBackendStatus);
+            }
+            updateConsecutiveAlarmUI(gagalBeruntun, lastBackendStatus);
+            saveLocalStateCache();
+            showToast(`Batas alarm aktif disinkronkan dari ESP32: ${BATAS_GAGAL_ALARM}x gagal beruntun.`, 'info');
             return;
           }
 
@@ -1792,6 +1949,12 @@
 
         if (data.shift_aktif) activeShiftName = data.shift_aktif;
         if (data.jam_shift_aktif) activeShiftHours = data.jam_shift_aktif;
+        if (typeof data.batas_alarm === 'number' && data.batas_alarm >= 1 && data.batas_alarm <= 99) {
+          if (BATAS_GAGAL_ALARM !== data.batas_alarm) {
+            BATAS_GAGAL_ALARM = data.batas_alarm;
+            updateAlarmLimitUI();
+          }
+        }
         if (data.shifts && typeof data.shifts === 'object') {
           ['Shift 1', 'Shift 2', 'Shift 3'].forEach(k => {
             if (data.shifts[k]) {
@@ -2063,7 +2226,7 @@
       logs = [];
       lastLogsSignature = JSON.stringify([]);
       lastBackendStatus = 'STANDBY — MENUNGGU KELIPATAN 100';
-      try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+      saveLocalStateCache();
 
       document.getElementById('validation-bar').style.width = '0%';
       document.getElementById('timer-countdown').innerText = '0.0s / 3.0s';
@@ -2455,6 +2618,7 @@
 
     // ================= INITIALIZATION =================
     loadLocalStateCache();
+    updateAlarmLimitUI();
     setInterval(updateClockAndShift, 1000);
     updateClockAndShift();
     renderLogTable();

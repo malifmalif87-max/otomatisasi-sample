@@ -31,6 +31,7 @@ const int   daylightOffset_sec = 0;
 #define PIN_TRIG_MESIN  27  // Sinyal trigger dari mesin via optocoupler (active LOW)
 #define PIN_BTN_MUTE    25  // Tombol tunggal: tekan singkat = mute buzzer, tekan lama = reset counter (active LOW)
 #define PIN_RELAY_ALARM 32  // Output ke Relay Lampu Rotator + Buzzer 24V DC
+#define PIN_BTN_SETTING 33  // Tombol fisik atur batas gagal alarm: tahan 1s = menu, klik = +1 (active LOW)
 
 // Logika Relay (kebanyakan modul relay adalah Active LOW)
 // Tukar menjadi HIGH dan LOW jika modul relay Anda bertipe Active HIGH
@@ -52,7 +53,7 @@ Adafruit_ST7789 tft = Adafruit_ST7789(TFT_CS, TFT_DC, TFT_RST);
 int counterBerhasil = 0;
 int counterGagal = 0;
 int gagalBeruntun = 0;
-const int BATAS_GAGAL_ALARM = 2; // Alarm nyala jika gagal >= 2 kali beruntun
+int batasGagalAlarm = 2; // Batas gagal beruntun untuk menyalakan alarm (dapat diatur 1..99 via Web / 1..20 via PB GPIO 33)
 String statusSaatIni = "STANDBY";
 
 // State Shift (SHIFT 1 / SHIFT 2 / SHIFT 3)
@@ -72,6 +73,15 @@ bool btnMuteLongTriggered = false;
 unsigned long btnMutePressStart = 0;
 unsigned long lastBtnMuteChangeTime = 0;
 
+// State tombol setting batas alarm di GPIO 33 (Hold 1s = Masuk/Simpan Menu, Short Press = +1)
+bool modeSettingBatas = false;
+int batasSettingSementara = 2;
+unsigned long settingLastActivity = 0;
+bool btnSetSedangDitekan = false;
+bool btnSetLongTriggered = false;
+unsigned long btnSetPressStart = 0;
+unsigned long lastBtnSetChangeTime = 0;
+
 // Timer Non-Blocking (millis)
 unsigned long lastWifiReconnectAttempt = 0;
 unsigned long lastMqttReconnectAttempt = 0;
@@ -90,6 +100,10 @@ const unsigned long SENSOR_DEBOUNCE_MS      = 150;
 const unsigned long TRIGGER_DEBOUNCE_MS     = 150;
 const unsigned long BUTTON_DEBOUNCE_MS      = 60;
 const unsigned long LONG_PRESS_RESET_MS     = 1500; // Durasi tekan lama (1.5 detik) untuk reset penuh
+const unsigned long SETTING_HOLD_MS         = 1000; // Tekan tahan 1.0 detik GPIO 33 untuk masuk/simpan menu batas
+const unsigned long SETTING_AUTO_SAVE_MS    = 4000; // Otomatis simpan & keluar menu setting jika diam 4 detik
+const int MAX_BATAS_BTN_FISIK               = 20;   // Siklus tombol fisik GPIO 33: 1 -> 20 -> 1
+const int MAX_BATAS_WEB                     = 99;   // Rentang bebas lewat web dashboard: 1 -> 99
 
 WiFiClientSecure espClient;
 PubSubClient client(espClient);
@@ -100,19 +114,25 @@ bool perluSinkronOffline = false; // Menandai ada data counter yang terjadi saat
 // Deklarasi fungsi yang dipanggil di callback
 void setAlarm(bool aktif);
 void perbaruiAngkaLCD();
+void perbaruiHeaderBoxGagalLCD();
 void perbaruiStatusBawah(String pesan, uint16_t warna);
 void tampilkanStatusStandby();
+void tampilkanDashboardLCD();
+void tampilkanMenuSettingBatas();
+void perbaruiAngkaSettingBatas();
 void perbaruiIndikatorKoneksiLCD(bool paksa = false);
 void kirimEventSiklus(String statusTeks, unsigned long durasiMs = 0);
 void kirimStatusValidasiMulai();
 void simpanCounterNVS();
+void terapkanBatasGagalBaru(int batasBaru, String sumber);
 
-// ================= PENYIMPANAN COUNTER KE MEMORI INTERNAL ESP32 (NVS) =================
+// ================= PENYIMPANAN COUNTER & BATAS ALARM KE MEMORI INTERNAL ESP32 (NVS) =================
 void simpanCounterNVS() {
   prefs.begin("qc_counter", false);
   prefs.putInt("berhasil", counterBerhasil);
   prefs.putInt("gagal", counterGagal);
   prefs.putInt("beruntun", gagalBeruntun);
+  prefs.putInt("batas", batasGagalAlarm);
   prefs.putString("shift", shiftAktif);
   prefs.putBool("pending", perluSinkronOffline);
   prefs.end();
@@ -123,11 +143,14 @@ void muatCounterNVS() {
   int savedBerhasil = prefs.getInt("berhasil", 0);
   int savedGagal = prefs.getInt("gagal", 0);
   int savedBeruntun = prefs.getInt("beruntun", 0);
+  int savedBatas = prefs.getInt("batas", 2);
   String savedShift = prefs.getString("shift", "");
   bool savedPending = prefs.getBool("pending", false);
   prefs.end();
 
-  // Jika ESP32 menyala kembali di shift yang berbeda setelah mati lampu, mulai dari 0 untuk shift baru
+  batasGagalAlarm = constrain(savedBatas, 1, MAX_BATAS_WEB);
+
+  // Jika ESP32 menyala kembali di shift yang berbeda setelah mati lampu, mulai dari 0 untuk shift baru (batas alarm tetap dipertahankan)
   if (waktuTersinkron && savedShift.length() > 0 && savedShift != shiftAktif) {
     counterBerhasil = 0;
     counterGagal = 0;
@@ -143,8 +166,8 @@ void muatCounterNVS() {
     if (!waktuTersinkron && savedShift.length() > 0) {
       shiftAktif = savedShift;
     }
-    Serial.printf("[NVS] Data dipulihkan: Berhasil=%d, Gagal=%d, Beruntun=%d, Shift=%s, PendingSync=%d\n",
-                  counterBerhasil, counterGagal, gagalBeruntun, shiftAktif.c_str(), perluSinkronOffline ? 1 : 0);
+    Serial.printf("[NVS] Data dipulihkan: Berhasil=%d, Gagal=%d, Beruntun=%d, Batas=%d, Shift=%s, PendingSync=%d\n",
+                  counterBerhasil, counterGagal, gagalBeruntun, batasGagalAlarm, shiftAktif.c_str(), perluSinkronOffline ? 1 : 0);
   }
 }
 
@@ -190,7 +213,7 @@ void setAlarm(bool aktif) {
 // ================= FUNGSI KIRIM HEARTBEAT SAJA (TIAP 4 DETIK) =================
 void kirimHeartbeat() {
   if (client.connected()) {
-    String jsonPayload = "{\"heartbeat\":true}";
+    String jsonPayload = "{\"heartbeat\":true,\"batas_alarm\":" + String(batasGagalAlarm) + "}";
     client.publish(mqtt_topic, jsonPayload.c_str());
     Serial.println("[MQTT HEARTBEAT] " + jsonPayload);
     lastHeartbeatTime = millis();
@@ -203,6 +226,7 @@ void kirimStatusValidasiMulai() {
     String jsonPayload = "{\"berhasil\":" + String(counterBerhasil) +
                          ",\"gagal\":" + String(counterGagal) +
                          ",\"gagal_beruntun\":" + String(gagalBeruntun) +
+                         ",\"batas_alarm\":" + String(batasGagalAlarm) +
                          ",\"shift\":\"" + shiftAktif + "\"" +
                          ",\"status\":\"VALIDASI 3.0s\"" +
                          ",\"heartbeat\":false}";
@@ -218,6 +242,7 @@ void kirimEventSiklus(String statusTeks, unsigned long durasiMs) {
     String jsonPayload = "{\"berhasil\":" + String(counterBerhasil) +
                          ",\"gagal\":" + String(counterGagal) +
                          ",\"gagal_beruntun\":" + String(gagalBeruntun) +
+                         ",\"batas_alarm\":" + String(batasGagalAlarm) +
                          ",\"shift\":\"" + shiftAktif + "\"" +
                          ",\"status\":\"" + statusTeks + "\"";
     if (durasiMs > 0) {
@@ -276,6 +301,21 @@ void jalankanResetPenuh(String pesanLCD, String eventMQTT) {
   Serial.println("[RESET] Counter di-reset penuh via tombol/web");
 }
 
+void terapkanBatasGagalBaru(int batasBaru, String sumber) {
+  batasGagalAlarm = constrain(batasBaru, 1, MAX_BATAS_WEB);
+  if (gagalBeruntun < batasGagalAlarm) {
+    setAlarm(false);
+  }
+  simpanCounterNVS();
+  if (!modeSettingBatas) {
+    perbaruiHeaderBoxGagalLCD();
+    perbaruiStatusBawah("BATAS ALARM: " + String(batasGagalAlarm) + "x GAGAL", WARNA_CYAN);
+    resetMessageUntil = millis() + 2000;
+  }
+  kirimEventSiklus("SET BATAS");
+  Serial.printf("[SETTING] Batas gagal alarm diubah menjadi %dx (%s)\n", batasGagalAlarm, sumber.c_str());
+}
+
 // ================= CALLBACK PERINTAH DARI WEB =================
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
   String pesan = "";
@@ -288,6 +328,22 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   Serial.print(topic);
   Serial.print(" -> ");
   Serial.println(pesan);
+
+  String upperPesan = pesan;
+  upperPesan.toUpperCase();
+
+  if (upperPesan.startsWith("SET_LIMIT:") || upperPesan.startsWith("LIMIT:") || upperPesan.startsWith("BATAS:")) {
+    int colonIdx = pesan.indexOf(':');
+    int nilaiBaru = pesan.substring(colonIdx + 1).toInt();
+    if (nilaiBaru >= 1 && nilaiBaru <= MAX_BATAS_WEB) {
+      if (modeSettingBatas) {
+        modeSettingBatas = false;
+        tampilkanDashboardLCD();
+      }
+      terapkanBatasGagalBaru(nilaiBaru, "WEB");
+    }
+    return;
+  }
 
   if (pesan.equalsIgnoreCase("MUTE") || pesan.equalsIgnoreCase("MATIKAN_ALARM")) {
     jalankanMuteAlarm("ALARM MATI DARI WEB", "MUTE WEB");
@@ -376,9 +432,66 @@ void perbaruiIndikatorKoneksiLCD(bool paksa) {
   tft.fillCircle(175, 18, 5, warnaDot);
 
   // Perbarui teks standby bawah otomatis saat WiFi baru putus atau baru tersambung lagi
-  if (!paksa && (statusLama == 0 || statusBaru == 0) && !windowAktif && resetMessageUntil == 0 && gagalBeruntun < BATAS_GAGAL_ALARM) {
+  if (!paksa && !modeSettingBatas && (statusLama == 0 || statusBaru == 0) && !windowAktif && resetMessageUntil == 0 && gagalBeruntun < batasGagalAlarm) {
     tampilkanStatusStandby();
   }
+}
+
+void perbaruiHeaderBoxGagalLCD() {
+  if (modeSettingBatas) return;
+  tft.fillRect(171, 46, 133, 30, WARNA_MERAH);
+  String label = "GAGAL /" + String(batasGagalAlarm);
+  int lebarTeks = label.length() * 12;
+  int posX = 171 + (133 - lebarTeks) / 2;
+  if (posX < 174) posX = 174;
+  tft.setTextWrap(false);
+  tft.setTextColor(WARNA_PUTIH);
+  tft.setTextSize(2);
+  tft.setCursor(posX, 53);
+  tft.print(label);
+}
+
+void perbaruiAngkaSettingBatas() {
+  tft.fillRect(40, 72, 240, 82, WARNA_HITAM);
+  String teks = String(batasSettingSementara) + "x";
+  uint8_t ukuran = (teks.length() <= 3) ? 6 : 5;
+  int lebarTeks = teks.length() * 6 * ukuran;
+  int tinggiTeks = 8 * ukuran;
+  int posX = (320 - lebarTeks) / 2;
+  int posY = 72 + (82 - tinggiTeks) / 2;
+  tft.setTextWrap(false);
+  tft.setTextColor(WARNA_KUNING);
+  tft.setTextSize(ukuran);
+  tft.setCursor(posX, posY);
+  tft.print(teks);
+}
+
+void tampilkanMenuSettingBatas() {
+  tft.fillScreen(WARNA_HITAM);
+  tft.setTextWrap(false);
+  tft.drawRect(0, 0, 320, 240, WARNA_KUNING);
+  tft.fillRect(1, 1, 318, 38, WARNA_BIRU);
+  tft.setTextColor(WARNA_PUTIH);
+  tft.setTextSize(2);
+  tft.setCursor(46, 12);
+  tft.print("ATUR BATAS ALARM");
+
+  tft.setTextColor(WARNA_CYAN);
+  tft.setTextSize(1);
+  tft.setCursor(55, 50);
+  tft.print("ALARM MENYALA JIKA GAGAL BERUNTUN:");
+
+  perbaruiAngkaSettingBatas();
+
+  tft.drawFastHLine(16, 166, 288, WARNA_ABU);
+  tft.setTextColor(WARNA_PUTIH);
+  tft.setTextSize(2);
+  tft.setCursor(28, 178);
+  tft.print("KLIK=+1 | TAHAN=OK");
+  tft.setTextColor(WARNA_ABU);
+  tft.setTextSize(1);
+  tft.setCursor(76, 212);
+  tft.print("AUTO SIMPAN JIKA DIAM 4 DETIK");
 }
 
 void perbaruiHeaderShiftLCD() {
@@ -487,11 +600,7 @@ void tampilkanDashboardLCD() {
 
   // Box Gagal (x=170..305, lebar dalam 133px)
   tft.drawRect(170, 45, 135, 140, WARNA_MERAH);
-  tft.fillRect(171, 46, 133, 30, WARNA_MERAH);
-  tft.setTextColor(WARNA_PUTIH);
-  tft.setTextSize(2);
-  tft.setCursor(207, 53);
-  tft.print("GAGAL");
+  perbaruiHeaderBoxGagalLCD();
 
   perbaruiAngkaLCD();
   tampilkanStatusStandby();
@@ -548,6 +657,7 @@ void setup() {
   pinMode(PIN_PROX_TURUN, INPUT_PULLUP);
   pinMode(PIN_TRIG_MESIN, INPUT_PULLUP);
   pinMode(PIN_BTN_MUTE, INPUT_PULLUP);
+  pinMode(PIN_BTN_SETTING, INPUT_PULLUP);
 
   tft.init(240, 320);
   tft.setSPISpeed(20000000);
@@ -605,7 +715,51 @@ void loop() {
 
   // Kelola koneksi MQTT & heartbeat berkala + perbarui dot indikator WiFi/MQTT di LCD
   handleMQTT();
-  perbaruiIndikatorKoneksiLCD(false);
+  if (!modeSettingBatas) {
+    perbaruiIndikatorKoneksiLCD(false);
+  }
+
+  // 0. Tombol Fisik Setting Batas Alarm di GPIO 33 (Tahan 1s = Masuk/Simpan Menu, Klik = +1)
+  bool btnSetRawLow = (digitalRead(PIN_BTN_SETTING) == LOW);
+  if (btnSetRawLow && !btnSetSedangDitekan && (now - lastBtnSetChangeTime >= BUTTON_DEBOUNCE_MS)) {
+    lastBtnSetChangeTime = now;
+    btnSetSedangDitekan = true;
+    btnSetLongTriggered = false;
+    btnSetPressStart = now;
+  } else if (btnSetSedangDitekan && btnSetRawLow && !btnSetLongTriggered) {
+    if (now - btnSetPressStart >= SETTING_HOLD_MS) {
+      btnSetLongTriggered = true;
+      if (!modeSettingBatas) {
+        modeSettingBatas = true;
+        batasSettingSementara = batasGagalAlarm;
+        settingLastActivity = now;
+        tampilkanMenuSettingBatas();
+        Serial.println("[SETTING] Masuk mode atur batas gagal alarm via GPIO 33");
+      } else {
+        modeSettingBatas = false;
+        tampilkanDashboardLCD();
+        terapkanBatasGagalBaru(batasSettingSementara, "GPIO 33");
+      }
+    }
+  } else if (btnSetSedangDitekan && !btnSetRawLow && (now - lastBtnSetChangeTime >= BUTTON_DEBOUNCE_MS)) {
+    lastBtnSetChangeTime = now;
+    btnSetSedangDitekan = false;
+    if (!btnSetLongTriggered && modeSettingBatas) {
+      batasSettingSementara = (batasSettingSementara >= MAX_BATAS_BTN_FISIK) ? 1 : (batasSettingSementara + 1);
+      settingLastActivity = now;
+      perbaruiAngkaSettingBatas();
+    }
+  }
+
+  // Auto-simpan & keluar dari mode setting jika tidak ada aktivitas selama 4 detik
+  if (modeSettingBatas) {
+    if (!btnSetSedangDitekan && (now - settingLastActivity >= SETTING_AUTO_SAVE_MS)) {
+      modeSettingBatas = false;
+      tampilkanDashboardLCD();
+      terapkanBatasGagalBaru(batasSettingSementara, "GPIO 33 AUTO");
+    }
+    return;
+  }
 
   // Cek pergantian shift otomatis berdasarkan jam WIB & reset counter lokal saat berganti shift
   handlePergantianShift(now);
@@ -683,11 +837,11 @@ void loop() {
       gagalBeruntun++;
       statusSaatIni = "GAGAL";
 
-      if (gagalBeruntun >= BATAS_GAGAL_ALARM) {
+      if (gagalBeruntun >= batasGagalAlarm) {
         setAlarm(true);
-        perbaruiStatusBawah("ALARM! GAGAL >= 2x", WARNA_MERAH);
+        perbaruiStatusBawah("ALARM! GAGAL >=" + String(batasGagalAlarm) + "x", WARNA_MERAH);
       } else {
-        perbaruiStatusBawah("GAGAL (" + String(gagalBeruntun) + "/2)", WARNA_KUNING);
+        perbaruiStatusBawah("GAGAL (" + String(gagalBeruntun) + "/" + String(batasGagalAlarm) + ")", WARNA_KUNING);
       }
 
       simpanCounterNVS();

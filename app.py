@@ -73,6 +73,7 @@ data_state = {
     "berhasil": 0,
     "gagal": 0,
     "gagal_beruntun": 0,
+    "batas_alarm": 2,
     "status": "STANDBY — MENUNGGU KELIPATAN 100",
     "koneksi_mqtt": False,
     "esp_online": False,
@@ -87,7 +88,14 @@ data_state = {
 # Lock untuk memastikan pembaruan state global aman antar-thread (thread-safe)
 state_lock = threading.Lock()
 MAX_LOGS = 100
-BATAS_GAGAL_ALARM = 2
+DEFAULT_BATAS_GAGAL_ALARM = 2
+
+def get_alarm_limit():
+    try:
+        val = int(data_state.get("batas_alarm", DEFAULT_BATAS_GAGAL_ALARM))
+        return max(1, min(99, val))
+    except Exception:
+        return DEFAULT_BATAS_GAGAL_ALARM
 
 # Timestamp terakhir kali ESP32 mengirim data/pesan
 last_esp_activity = 0
@@ -128,6 +136,7 @@ def save_state_cache():
             "berhasil": data_state["berhasil"],
             "gagal": data_state["gagal"],
             "gagal_beruntun": data_state["gagal_beruntun"],
+            "batas_alarm": get_alarm_limit(),
             "status": data_state["status"],
             "shifts": data_state["shifts"],
             "logs": data_state["logs"][:MAX_LOGS]
@@ -197,6 +206,8 @@ def load_state_cache():
                 data_state["operational_day"] = current_day
                 data_state["shift_sessions"] = dict(current_sessions)
                 data_state["gagal_beruntun"] = int(cached.get("gagal_beruntun", 0))
+                if "batas_alarm" in cached:
+                    data_state["batas_alarm"] = max(1, min(99, int(cached.get("batas_alarm", DEFAULT_BATAS_GAGAL_ALARM))))
                 data_state["status"] = str(cached.get("status", data_state["status"]))
 
                 expired_shifts = []
@@ -366,6 +377,11 @@ def on_message(client, userdata, msg):
 
             in_berhasil = int(payload["berhasil"]) if "berhasil" in payload else None
             in_gagal = int(payload["gagal"]) if "gagal" in payload else None
+            if "batas_alarm" in payload:
+                try:
+                    data_state["batas_alarm"] = max(1, min(99, int(payload["batas_alarm"])))
+                except Exception:
+                    pass
 
             # 3. Jika paket adalah heartbeat, sinkronkan baseline counter ESP32 (jika pertama kali) lalu langsung return
             is_heartbeat = (
@@ -460,7 +476,7 @@ def on_message(client, userdata, msg):
                         data_state["logs"] = data_state["logs"][:MAX_LOGS]
                     print(f"[MQTT SYNC OFFLINE] [{shift_aktif}] {summary}")
 
-                if data_state["gagal_beruntun"] >= BATAS_GAGAL_ALARM:
+                if data_state["gagal_beruntun"] >= get_alarm_limit():
                     data_state["status"] = f"ALARM 24V AKTIF: {data_state['gagal_beruntun']}x GAGAL BERTURUT-TURUT — CORONG MACET!"
                 else:
                     data_state["status"] = "STANDBY — MENUNGGU KELIPATAN 100"
@@ -468,14 +484,22 @@ def on_message(client, userdata, msg):
                 save_state_cache()
                 return
 
-            # 4d. Sinyal trigger mulai validasi 3.0s dari ESP32 -> sinkronkan status real-time ke dashboard
+            # 4d. Konfirmasi perubahan batas gagal alarm dari ESP32 (PB GPIO 33 / Web)
+            if "BATAS" in upper_status or "LIMIT" in upper_status:
+                if data_state["gagal_beruntun"] < get_alarm_limit():
+                    data_state["status"] = "STANDBY — MENUNGGU KELIPATAN 100"
+                save_state_cache()
+                print(f"[MQTT SETTING] Batas gagal alarm disinkronkan: {get_alarm_limit()}x")
+                return
+
+            # 4e. Sinyal trigger mulai validasi 3.0s dari ESP32 -> sinkronkan status real-time ke dashboard
             if "VALIDASI" in upper_status or "TRIGGER" in upper_status:
                 data_state["status"] = "VALIDASI SENSOR PROXIMITY (3.0s)..."
                 return
 
             # Jika ESP32 mengirim status STANDBY biasa, jangan reset gagal_beruntun yang sudah tercatat
             if upper_status in ["STANDBY", "STANDBY — MENUNGGU KELIPATAN 100"]:
-                if data_state["gagal_beruntun"] < BATAS_GAGAL_ALARM:
+                if data_state["gagal_beruntun"] < get_alarm_limit():
                     data_state["status"] = "STANDBY — MENUNGGU KELIPATAN 100"
                 return
 
@@ -556,22 +580,23 @@ def on_message(client, userdata, msg):
                 elif should_log:
                     data_state["gagal_beruntun"] += 1
 
-                if data_state["gagal_beruntun"] >= BATAS_GAGAL_ALARM:
+                limit_now = get_alarm_limit()
+                if data_state["gagal_beruntun"] >= limit_now:
                     data_state["status"] = f"ALARM 24V AKTIF: {data_state['gagal_beruntun']}x GAGAL BERTURUT-TURUT — CORONG MACET!"
                 else:
-                    data_state["status"] = f"GAGAL ({data_state['gagal_beruntun']}/{BATAS_GAGAL_ALARM}) — TIMEOUT 3.0s"
+                    data_state["status"] = f"GAGAL ({data_state['gagal_beruntun']}/{limit_now}) — TIMEOUT 3.0s"
 
                 if should_log:
                     data_state["shifts"][shift_aktif]["gagal"] += max(1, delta_g)
                     sync_totals_from_shifts()
                     cycle_num = data_state["berhasil"] + data_state["gagal"]
                     siklus_label = f"#{cycle_num} ({cycle_num * 100} Karung)"
-                    print(f"[MQTT LOG BARU] [{shift_aktif}] Timeout sensor -> Siklus {siklus_label} GAGAL / MACET (Beruntun: {data_state['gagal_beruntun']}/{BATAS_GAGAL_ALARM})")
+                    print(f"[MQTT LOG BARU] [{shift_aktif}] Timeout sensor -> Siklus {siklus_label} GAGAL / MACET (Beruntun: {data_state['gagal_beruntun']}/{limit_now})")
                     data_state["logs"].insert(0, {
                         "waktu": waktu_sekarang,
                         "shift": shift_aktif,
                         "siklus": siklus_label,
-                        "respon": f"Timeout (>3.0s) — Gagal Beruntun {data_state['gagal_beruntun']}/{BATAS_GAGAL_ALARM}",
+                        "respon": f"Timeout (>3.0s) — Gagal Beruntun {data_state['gagal_beruntun']}/{limit_now}",
                         "status": "GAGAL / MACET"
                     })
             elif raw_status:
@@ -694,6 +719,22 @@ def update_data():
 
             save_state_cache()
         return jsonify({"status": "success", "data": data_state})
+
+@app.route('/api/set_limit', methods=['POST'])
+def set_limit():
+    data = request.get_json(silent=True) or {}
+    try:
+        new_limit = max(1, min(99, int(data.get("batas_alarm", DEFAULT_BATAS_GAGAL_ALARM))))
+    except Exception:
+        return jsonify({"status": "error", "message": "Nilai batas_alarm harus berupa angka 1-99"}), 400
+
+    with state_lock:
+        data_state["batas_alarm"] = new_limit
+        if data_state["gagal_beruntun"] < new_limit:
+            data_state["status"] = "STANDBY — MENUNGGU KELIPATAN 100"
+        save_state_cache()
+    mqtt_sent = publish_mqtt_command(f"SET_LIMIT:{new_limit}")
+    return jsonify({"status": "limit_updated", "batas_alarm": new_limit, "mqtt_cmd_sent": mqtt_sent, "data": data_state})
 
 @app.route('/api/ack_alarm', methods=['POST'])
 def ack_alarm():
