@@ -774,6 +774,7 @@
       try {
         syncTotalsFromShifts();
         const payload = {
+          cache_version: 2,
           operational_day: currentOperationalDay,
           berhasil: countBerhasil,
           gagal: countGagal,
@@ -794,8 +795,8 @@
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== 'object') return;
 
-        // Jika cache berasal dari hari operasional kemarin (< 07:00 WIB hari ini), mulai bersih
-        if (parsed.operational_day && parsed.operational_day !== todayOpDay) {
+        // Jika cache lama tidak punya stempel hari operasional ATAU berasal dari hari operasional kemarin (< 07:00 WIB hari ini), reset penuh
+        if (!parsed.operational_day || parsed.operational_day !== todayOpDay) {
           shiftsData = createEmptyShifts();
           syncTotalsFromShifts();
           gagalBeruntun = 0;
@@ -814,11 +815,32 @@
             }
           });
         }
-        syncTotalsFromShifts();
         if (Array.isArray(parsed.logs)) {
           logs = parsed.logs.slice(0, MAX_LOGS);
-          lastLogsSignature = JSON.stringify(logs);
         }
+
+        // Migrasi sekali jalan dari cache v1 (sebelum auto-reset harian): bersihkan shift yang belum mulai hari ini (misal sisa Shift 2/3 kemarin saat masih Shift 1)
+        if (parsed.cache_version !== 2) {
+          const curShift = detectCurrentShiftWIB().name;
+          if (curShift === 'Shift 1') {
+            shiftsData['Shift 2'].berhasil = 0;
+            shiftsData['Shift 2'].gagal = 0;
+            shiftsData['Shift 3'].berhasil = 0;
+            shiftsData['Shift 3'].gagal = 0;
+            logs = logs.filter(item => (item.shift || 'Shift 1') === 'Shift 1');
+          } else if (curShift === 'Shift 2') {
+            shiftsData['Shift 3'].berhasil = 0;
+            shiftsData['Shift 3'].gagal = 0;
+            logs = logs.filter(item => (item.shift || 'Shift 1') !== 'Shift 3');
+          }
+          syncTotalsFromShifts();
+          lastLogsSignature = JSON.stringify(logs);
+          saveLocalStateCache();
+          return;
+        }
+
+        syncTotalsFromShifts();
+        lastLogsSignature = JSON.stringify(logs);
       } catch (e) {}
     }
 

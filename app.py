@@ -98,6 +98,7 @@ def save_state_cache():
     try:
         sync_totals_from_shifts()
         cache_payload = {
+            "cache_version": 2,
             "operational_day": data_state["operational_day"],
             "berhasil": data_state["berhasil"],
             "gagal": data_state["gagal"],
@@ -145,7 +146,7 @@ def load_state_cache():
                 cached = json.load(f)
             if isinstance(cached, dict):
                 cached_day = cached.get("operational_day")
-                if cached_day and cached_day != current_day:
+                if not cached_day or cached_day != current_day:
                     data_state["operational_day"] = current_day
                     save_state_cache()
                     print(f"[DAILY RESET] Cache lama ({cached_day}) di-reset untuk hari operasional {current_day}.")
@@ -158,9 +159,24 @@ def load_state_cache():
                         if s_key in cached["shifts"] and isinstance(cached["shifts"][s_key], dict):
                             data_state["shifts"][s_key]["berhasil"] = int(cached["shifts"][s_key].get("berhasil", 0))
                             data_state["shifts"][s_key]["gagal"] = int(cached["shifts"][s_key].get("gagal", 0))
-                sync_totals_from_shifts()
                 if isinstance(cached.get("logs"), list):
                     data_state["logs"] = cached["logs"][:MAX_LOGS]
+                if cached.get("cache_version") != 2:
+                    cur_shift, _ = get_current_shift_info()
+                    if cur_shift == "Shift 1":
+                        data_state["shifts"]["Shift 2"]["berhasil"] = 0
+                        data_state["shifts"]["Shift 2"]["gagal"] = 0
+                        data_state["shifts"]["Shift 3"]["berhasil"] = 0
+                        data_state["shifts"]["Shift 3"]["gagal"] = 0
+                        data_state["logs"] = [x for x in data_state["logs"] if (x.get("shift") or "Shift 1") == "Shift 1"]
+                    elif cur_shift == "Shift 2":
+                        data_state["shifts"]["Shift 3"]["berhasil"] = 0
+                        data_state["shifts"]["Shift 3"]["gagal"] = 0
+                        data_state["logs"] = [x for x in data_state["logs"] if (x.get("shift") or "Shift 1") != "Shift 3"]
+                    sync_totals_from_shifts()
+                    save_state_cache()
+                    return
+                sync_totals_from_shifts()
     except Exception:
         pass
 
