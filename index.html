@@ -289,7 +289,7 @@
             <span>Rekapitulasi Performa 3 Shift Kerja (WIB)</span>
           </h3>
           <p class="text-xs text-slate-400 mt-0.5">
-            Total KPI atas = gabungan 3 shift terakhir; tiap kartu shift otomatis reset saat jadwal shift tersebut dimulai (07:00 / 15:00 / 23:00 WIB) agar shift sebelumnya tetap bisa dilihat
+            4 KPI atas = total hari ini (otomatis reset pukul 07:00 WIB); tiap kartu shift tetap menyimpan hasil shift sebelumnya sampai jadwal shiftnya mulai lagi (07:00 / 15:00 / 23:00 WIB)
           </p>
         </div>
         <div class="flex items-center gap-2 text-xs font-mono">
@@ -685,11 +685,15 @@
     }
 
     function syncTotalsFromShifts() {
+      // 4 KPI besar di atas HANYA menjumlahkan shift yang masuk hari operasional hari ini (mulai 07:00 WIB),
+      // sehingga tepat jam 07:00 WIB 4 KPI atas otomatis mulai dari 0, sementara kartu Shift 2 & Shift 3 kemarin tetap bisa dilihat.
       countBerhasil = ['Shift 1', 'Shift 2', 'Shift 3'].reduce(
-        (sum, k) => sum + (Number(shiftsData[k] && shiftsData[k].berhasil) || 0), 0
+        (sum, k) => sum + (currentShiftSessions[k] === currentOperationalDay ? (Number(shiftsData[k] && shiftsData[k].berhasil) || 0) : 0),
+        0
       );
       countGagal = ['Shift 1', 'Shift 2', 'Shift 3'].reduce(
-        (sum, k) => sum + (Number(shiftsData[k] && shiftsData[k].gagal) || 0), 0
+        (sum, k) => sum + (currentShiftSessions[k] === currentOperationalDay ? (Number(shiftsData[k] && shiftsData[k].gagal) || 0) : 0),
+        0
       );
     }
 
@@ -744,7 +748,10 @@
       refreshUI();
 
       if (!silent) {
-        showToast(`Pergantian shift — ${resetShifts.join(', ')} otomatis di-reset ke 0 (shift sebelumnya tetap bisa dilihat).`, 'info');
+        const msg = resetShifts.includes('Shift 1')
+          ? 'Hari baru (07:00 WIB) — 4 KPI Total & Shift 1 otomatis di-reset ke 0 (Shift 2 & 3 sebelumnya tetap bisa dilihat).'
+          : `Pergantian shift — ${resetShifts.join(', ')} otomatis di-reset ke 0 (shift sebelumnya tetap bisa dilihat).`;
+        showToast(msg, 'info');
       }
       return true;
     }
@@ -961,9 +968,10 @@
           badge.innerText = `● AKTIF (${defaultTime})`;
           dot.className = "w-2.5 h-2.5 rounded-full bg-blue-400 animate-pulse";
         } else {
+          const isPrevDaySession = currentShiftSessions[key] && currentShiftSessions[key] !== currentOperationalDay;
           card.classList.remove('shift-card-active');
           badge.className = "px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-slate-800 text-slate-400 border border-slate-700";
-          badge.innerText = defaultTime;
+          badge.innerText = isPrevDaySession ? `Sesi Lalu (${defaultTime})` : defaultTime;
           dot.className = "w-2.5 h-2.5 rounded-full bg-slate-600";
         }
       });
@@ -2059,7 +2067,7 @@
       rows.push(['Waktu Export (WIB)', `${dateStr} ${timeStr} WIB`]);
       rows.push([]);
       rows.push(['REKAPITULASI PER SHIFT']);
-      rows.push(['Shift', 'Jam Operasional', 'Sampling Berhasil', 'Sampling Gagal', 'Total Siklus', 'Estimasi Karung', 'Keandalan']);
+      rows.push(['Shift', 'Jam Operasional', 'Periode', 'Sampling Berhasil', 'Sampling Gagal', 'Total Siklus', 'Estimasi Karung', 'Keandalan']);
 
       const shiftMeta = [
         { key: 'Shift 1', label: 'Shift 1 (Pagi)', jam: '07:00 - 15:00 WIB' },
@@ -2073,11 +2081,12 @@
         const g = Number(sObj.gagal) || 0;
         const tot = b + g;
         const rate = tot > 0 ? ((b / tot) * 100).toFixed(1) + '%' : '0.0%';
-        rows.push([label, jam, b, g, tot, tot * 100, rate]);
+        const periode = currentShiftSessions[key] === currentOperationalDay ? 'Hari Ini' : 'Sesi Sebelumnya';
+        rows.push([label, jam, periode, b, g, tot, tot * 100, rate]);
       });
 
       const totalRate = totalSemua > 0 ? ((countBerhasil / totalSemua) * 100).toFixed(1) + '%' : '0.0%';
-      rows.push(['TOTAL KESELURUHAN (3 SHIFT)', '24 Jam', countBerhasil, countGagal, totalSemua, totalSemua * 100, totalRate]);
+      rows.push(['TOTAL HARI INI (SEJAK 07:00 WIB)', '07:00 - 07:00 WIB', currentOperationalDay, countBerhasil, countGagal, totalSemua, totalSemua * 100, totalRate]);
 
       rows.push([]);
       rows.push(['LOG AKTIVITAS SAMPLING REAL-TIME']);

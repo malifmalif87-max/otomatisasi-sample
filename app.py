@@ -99,12 +99,22 @@ last_raw_berhasil = None
 last_raw_gagal = None
 
 def sync_totals_from_shifts():
-    """Pastikan 4 KPI utama (berhasil & gagal) selalu total gabungan Shift 1 + Shift 2 + Shift 3."""
+    """
+    4 KPI utama (berhasil & gagal) HANYA menjumlahkan shift yang termasuk HARI OPERASIONAL HARI INI
+    (mulai 07:00 WIB hari ini), sehingga tepat pukul 07:00 WIB 4 KPI atas otomatis reset ke 0,
+    sementara kartu Shift 2 & Shift 3 sebelumnya tetap bisa dilihat sampai jadwal shiftnya mulai lagi.
+    """
+    op_day = data_state.get("operational_day") or get_operational_day_key()
+    sessions = data_state.get("shift_sessions") or get_shift_session_keys()
     data_state["berhasil"] = sum(
-        int(data_state["shifts"][s]["berhasil"]) for s in ("Shift 1", "Shift 2", "Shift 3")
+        int(data_state["shifts"][s]["berhasil"])
+        for s in ("Shift 1", "Shift 2", "Shift 3")
+        if sessions.get(s) == op_day
     )
     data_state["gagal"] = sum(
-        int(data_state["shifts"][s]["gagal"]) for s in ("Shift 1", "Shift 2", "Shift 3")
+        int(data_state["shifts"][s]["gagal"])
+        for s in ("Shift 1", "Shift 2", "Shift 3")
+        if sessions.get(s) == op_day
     )
 
 def save_state_cache():
