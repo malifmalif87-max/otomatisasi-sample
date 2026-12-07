@@ -383,7 +383,7 @@ def on_message(client, userdata, msg):
                 except Exception:
                     pass
 
-            # 3. Jika paket adalah heartbeat, sinkronkan baseline counter ESP32 (jika pertama kali) lalu langsung return
+            # 3. Jika paket adalah heartbeat, sinkronkan counter shift aktif jika web/server sempat tertinggal
             is_heartbeat = (
                 payload.get("heartbeat") is True
                 or payload.get("heartbeat") in (1, "true", "True", "1")
@@ -392,10 +392,34 @@ def on_message(client, userdata, msg):
             )
             if is_heartbeat:
                 esp_uses_heartbeat = True
-                if last_raw_berhasil is None and in_berhasil is not None:
+                hb_shift, hb_jam = normalize_shift_info(payload.get("shift"), now_wib)
+                if payload.get("shift") is not None and str(payload.get("shift")).strip():
+                    data_state["shift_aktif"] = hb_shift
+                    data_state["jam_shift_aktif"] = hb_jam
+                    last_esp_shift_sync = time.time()
+
+                synced_hb = False
+                if in_berhasil is not None:
                     last_raw_berhasil = in_berhasil
-                if last_raw_gagal is None and in_gagal is not None:
+                    if in_berhasil > int(data_state["shifts"][hb_shift]["berhasil"]):
+                        data_state["shifts"][hb_shift]["berhasil"] = in_berhasil
+                        synced_hb = True
+                if in_gagal is not None:
                     last_raw_gagal = in_gagal
+                    if in_gagal > int(data_state["shifts"][hb_shift]["gagal"]):
+                        data_state["shifts"][hb_shift]["gagal"] = in_gagal
+                        synced_hb = True
+                if "gagal_beruntun" in payload:
+                    hb_streak = int(payload["gagal_beruntun"])
+                    if hb_streak != data_state["gagal_beruntun"]:
+                        data_state["gagal_beruntun"] = hb_streak
+                        synced_hb = True
+
+                if synced_hb:
+                    sync_totals_from_shifts()
+                    if data_state["gagal_beruntun"] >= get_alarm_limit():
+                        data_state["status"] = f"ALARM 24V AKTIF: {data_state['gagal_beruntun']}x GAGAL BERTURUT-TURUT — CORONG MACET!"
+                    save_state_cache()
                 return
 
             waktu_sekarang = now_wib.strftime("%H:%M:%S")
@@ -492,8 +516,22 @@ def on_message(client, userdata, msg):
                 print(f"[MQTT SETTING] Batas gagal alarm disinkronkan: {get_alarm_limit()}x")
                 return
 
-            # 4e. Sinyal trigger mulai validasi 3.0s dari ESP32 -> sinkronkan status real-time ke dashboard
+            # 4e. Sinyal trigger mulai validasi 3.0s dari ESP32 -> sinkronkan counter jika sempat tertinggal & status real-time
             if "VALIDASI" in upper_status or "TRIGGER" in upper_status:
+                caught_up = False
+                if in_berhasil is not None:
+                    last_raw_berhasil = in_berhasil
+                    if in_berhasil > int(data_state["shifts"][shift_aktif]["berhasil"]):
+                        data_state["shifts"][shift_aktif]["berhasil"] = in_berhasil
+                        caught_up = True
+                if in_gagal is not None:
+                    last_raw_gagal = in_gagal
+                    if in_gagal > int(data_state["shifts"][shift_aktif]["gagal"]):
+                        data_state["shifts"][shift_aktif]["gagal"] = in_gagal
+                        caught_up = True
+                if caught_up:
+                    sync_totals_from_shifts()
+                    save_state_cache()
                 data_state["status"] = "VALIDASI SENSOR PROXIMITY (3.0s)..."
                 return
 
@@ -524,11 +562,13 @@ def on_message(client, userdata, msg):
             if in_berhasil is not None or in_gagal is not None:
                 cur_b = in_berhasil if in_berhasil is not None else (last_raw_berhasil or 0)
                 cur_g = in_gagal if in_gagal is not None else (last_raw_gagal or 0)
+                cur_shift_b = int(data_state["shifts"][shift_aktif]["berhasil"])
+                cur_shift_g = int(data_state["shifts"][shift_aktif]["gagal"])
 
                 if last_raw_berhasil is None:
                     should_log = (cur_b + cur_g) > 0
-                    delta_b = 1 if (is_success_event and should_log) else 0
-                    delta_g = 1 if (is_fail_event and should_log) else 0
+                    delta_b = max(1, cur_b - cur_shift_b) if (is_success_event and should_log) else max(0, cur_b - cur_shift_b)
+                    delta_g = max(1, cur_g - cur_shift_g) if (is_fail_event and should_log) else max(0, cur_g - cur_shift_g)
                 else:
                     if cur_b != last_raw_berhasil or cur_g != (last_raw_gagal or 0):
                         should_log = (cur_b + cur_g) > 0
@@ -540,6 +580,12 @@ def on_message(client, userdata, msg):
                             delta_g = cur_g - (last_raw_gagal or 0)
                         elif is_fail_event and should_log:
                             delta_g = 1
+
+                # Jika server/web sempat mati atau tertinggal dari ESP32, otomatis kejar angka ESP32
+                if cur_b > cur_shift_b + delta_b:
+                    delta_b = cur_b - cur_shift_b
+                if cur_g > cur_shift_g + delta_g:
+                    delta_g = cur_g - cur_shift_g
 
                 last_raw_berhasil = cur_b
                 last_raw_gagal = cur_g
@@ -557,6 +603,8 @@ def on_message(client, userdata, msg):
                 data_state["gagal_beruntun"] = 0
                 if should_log:
                     data_state["shifts"][shift_aktif]["berhasil"] += max(1, delta_b)
+                    if delta_g > 0:
+                        data_state["shifts"][shift_aktif]["gagal"] += delta_g
                     sync_totals_from_shifts()
                     cycle_num = data_state["berhasil"] + data_state["gagal"]
                     siklus_label = f"#{cycle_num} ({cycle_num * 100} Karung)"
@@ -587,6 +635,8 @@ def on_message(client, userdata, msg):
                     data_state["status"] = f"GAGAL ({data_state['gagal_beruntun']}/{limit_now}) — TIMEOUT 3.0s"
 
                 if should_log:
+                    if delta_b > 0:
+                        data_state["shifts"][shift_aktif]["berhasil"] += delta_b
                     data_state["shifts"][shift_aktif]["gagal"] += max(1, delta_g)
                     sync_totals_from_shifts()
                     cycle_num = data_state["berhasil"] + data_state["gagal"]

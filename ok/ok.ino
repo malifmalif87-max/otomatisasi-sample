@@ -8,8 +8,8 @@
 #include <time.h>
 
 // ================= KONFIGURASI WIFI & HIVEMQ =================
-const char* ssid          = "AndroidAPB6F1";
-const char* password      = "azov5127";
+const char* ssid          = "iPhone Alif";
+const char* password      = "425254425";
 
 const char* mqtt_server   = "311c949a8e4d44afb405b9efa6f0a4e4.s1.eu.hivemq.cloud";
 const int   mqtt_port     = 8883;
@@ -36,6 +36,7 @@ const int   daylightOffset_sec = 0;
 // Logika Relay (kebanyakan modul relay adalah Active LOW)
 // Tukar menjadi HIGH dan LOW jika modul relay Anda bertipe Active HIGH
 #define RELAY_ON        LOW
+
 #define RELAY_OFF       HIGH
 
 // ================= WARNA RGB565 (ST7789) =================
@@ -210,10 +211,15 @@ void setAlarm(bool aktif) {
   Serial.println(aktif ? "[ALARM] Sinyal Peringatan (Lampu & Buzzer 24V) NYALA!" : "[ALARM] Sinyal Peringatan MATI.");
 }
 
-// ================= FUNGSI KIRIM HEARTBEAT SAJA (TIAP 4 DETIK) =================
+// ================= FUNGSI KIRIM HEARTBEAT + SINKRONISASI COUNTER AKTIF (TIAP 4 DETIK) =================
 void kirimHeartbeat() {
   if (client.connected()) {
-    String jsonPayload = "{\"heartbeat\":true,\"batas_alarm\":" + String(batasGagalAlarm) + "}";
+    String jsonPayload = "{\"heartbeat\":true"
+                         ",\"berhasil\":" + String(counterBerhasil) +
+                         ",\"gagal\":" + String(counterGagal) +
+                         ",\"gagal_beruntun\":" + String(gagalBeruntun) +
+                         ",\"batas_alarm\":" + String(batasGagalAlarm) +
+                         ",\"shift\":\"" + shiftAktif + "\"}";
     client.publish(mqtt_topic, jsonPayload.c_str());
     Serial.println("[MQTT HEARTBEAT] " + jsonPayload);
     lastHeartbeatTime = millis();

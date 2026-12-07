@@ -1690,11 +1690,45 @@
 
           if (isHeartbeat) {
             directUsesHeartbeat = true;
-            if (lastRawEspBerhasil === null && inBerhasil !== null) {
-              lastRawEspBerhasil = inBerhasil;
+            const hbShift = normalizeShiftFromPayload(payload.shift);
+            if (payload.shift !== undefined && payload.shift !== null && String(payload.shift).trim() !== '') {
+              activeShiftName = hbShift.name;
+              activeShiftHours = hbShift.hours;
+              espShiftSyncedAt = Date.now();
             }
-            if (lastRawEspGagal === null && inGagal !== null) {
+
+            let syncedFromHb = false;
+            if (inBerhasil !== null) {
+              lastRawEspBerhasil = inBerhasil;
+              if (inBerhasil > (Number(shiftsData[activeShiftName].berhasil) || 0)) {
+                shiftsData[activeShiftName].berhasil = inBerhasil;
+                syncedFromHb = true;
+              }
+            }
+            if (inGagal !== null) {
               lastRawEspGagal = inGagal;
+              if (inGagal > (Number(shiftsData[activeShiftName].gagal) || 0)) {
+                shiftsData[activeShiftName].gagal = inGagal;
+                syncedFromHb = true;
+              }
+            }
+            if ('gagal_beruntun' in payload) {
+              const hbStreak = Number(payload.gagal_beruntun) || 0;
+              if (hbStreak !== gagalBeruntun) {
+                gagalBeruntun = hbStreak;
+                syncedFromHb = true;
+              }
+            }
+
+            if (syncedFromHb) {
+              syncTotalsFromShifts();
+              if (gagalBeruntun >= BATAS_GAGAL_ALARM) {
+                lastBackendStatus = `ALARM 24V AKTIF: ${gagalBeruntun}x GAGAL BERTURUT-TURUT — CORONG MACET!`;
+                setStatusBanner('FAIL', lastBackendStatus);
+              }
+              updateConsecutiveAlarmUI(gagalBeruntun, lastBackendStatus);
+              refreshUI();
+              saveLocalStateCache();
             }
             return;
           }
@@ -1805,8 +1839,28 @@
             return;
           }
 
-          // Trigger masuk dari ESP32 -> langsung mulai bar validasi 3.0s serentak dengan LCD TFT!
+          // Trigger masuk dari ESP32 -> sinkronkan counter jika sempat tertinggal & langsung mulai bar validasi 3.0s serentak dengan LCD TFT!
           if (upperStatus.includes('VALIDASI') || upperStatus.includes('TRIGGER')) {
+            let caughtUp = false;
+            if (inBerhasil !== null) {
+              lastRawEspBerhasil = inBerhasil;
+              if (inBerhasil > (Number(shiftsData[activeShiftName].berhasil) || 0)) {
+                shiftsData[activeShiftName].berhasil = inBerhasil;
+                caughtUp = true;
+              }
+            }
+            if (inGagal !== null) {
+              lastRawEspGagal = inGagal;
+              if (inGagal > (Number(shiftsData[activeShiftName].gagal) || 0)) {
+                shiftsData[activeShiftName].gagal = inGagal;
+                caughtUp = true;
+              }
+            }
+            if (caughtUp) {
+              syncTotalsFromShifts();
+              refreshUI();
+              saveLocalStateCache();
+            }
             startLiveValidationBar('VALIDASI SENSOR PROXIMITY (3.0s)...');
             return;
           }
@@ -1843,11 +1897,13 @@
           if (inBerhasil !== null || inGagal !== null) {
             const curB = inBerhasil !== null ? inBerhasil : (lastRawEspBerhasil || 0);
             const curG = inGagal !== null ? inGagal : (lastRawEspGagal || 0);
+            const curShiftB = Number(shiftsData[activeShiftName].berhasil) || 0;
+            const curShiftG = Number(shiftsData[activeShiftName].gagal) || 0;
 
             if (lastRawEspBerhasil === null) {
               shouldLog = (curB + curG) > 0;
-              deltaB = (isSuccessEvent && shouldLog) ? 1 : 0;
-              deltaG = (isFailEvent && shouldLog) ? 1 : 0;
+              deltaB = (isSuccessEvent && shouldLog) ? Math.max(1, curB - curShiftB) : Math.max(0, curB - curShiftB);
+              deltaG = (isFailEvent && shouldLog) ? Math.max(1, curG - curShiftG) : Math.max(0, curG - curShiftG);
             } else if (curB !== lastRawEspBerhasil || curG !== (lastRawEspGagal || 0)) {
               shouldLog = (curB + curG) > 0;
               if (curB > lastRawEspBerhasil) deltaB = curB - lastRawEspBerhasil;
@@ -1856,6 +1912,10 @@
               if (curG > (lastRawEspGagal || 0)) deltaG = curG - (lastRawEspGagal || 0);
               else if (isFailEvent && shouldLog) deltaG = 1;
             }
+
+            // Jika web sempat mati/tertinggal di belakang counter ESP32, pastikan langsung mengejar ke angka ESP32
+            if (curB > curShiftB + deltaB) deltaB = curB - curShiftB;
+            if (curG > curShiftG + deltaG) deltaG = curG - curShiftG;
 
             lastRawEspBerhasil = curB;
             lastRawEspGagal = curG;
@@ -1874,12 +1934,16 @@
             const durasiMs = 'durasi_ms' in payload ? Number(payload.durasi_ms) : null;
             if (shouldLog) {
               shiftsData[activeShiftName].berhasil += Math.max(1, deltaB);
+              if (deltaG > 0) shiftsData[activeShiftName].gagal += deltaG;
               syncTotalsFromShifts();
               const cycleNum = countBerhasil + countGagal;
               refreshUI();
               const detSec = finishLiveValidationBar('OK', 'SAMPLE TERDETEKSI — OK!', cycleNum, 0, durasiMs);
               addLogEntry(true, detSec, `${detSec} detik (Terdeteksi ESP32)`, activeShiftName);
             } else {
+              if (deltaB > 0) shiftsData[activeShiftName].berhasil += deltaB;
+              if (deltaG > 0) shiftsData[activeShiftName].gagal += deltaG;
+              syncTotalsFromShifts();
               stopBackendValidationAnimation();
               liveValidationStartedAt = 0;
               refreshUI();
@@ -1897,6 +1961,7 @@
               ? `ALARM 24V AKTIF: ${gagalBeruntun}x GAGAL BERTURUT-TURUT — CORONG MACET!`
               : `GAGAL (${gagalBeruntun}/${BATAS_GAGAL_ALARM}) — TIMEOUT 3.0s`;
             if (shouldLog) {
+              if (deltaB > 0) shiftsData[activeShiftName].berhasil += deltaB;
               shiftsData[activeShiftName].gagal += Math.max(1, deltaG);
               syncTotalsFromShifts();
               const cycleNum = countBerhasil + countGagal;
@@ -1904,6 +1969,9 @@
               addLogEntry(false, '3.00', `Timeout (>3.0s) — Gagal Beruntun ${gagalBeruntun}/${BATAS_GAGAL_ALARM}`, activeShiftName);
               finishLiveValidationBar('FAIL', failStatus, cycleNum, gagalBeruntun, WINDOW_MS);
             } else {
+              if (deltaB > 0) shiftsData[activeShiftName].berhasil += deltaB;
+              if (deltaG > 0) shiftsData[activeShiftName].gagal += deltaG;
+              syncTotalsFromShifts();
               stopBackendValidationAnimation();
               liveValidationStartedAt = 0;
               refreshUI();
