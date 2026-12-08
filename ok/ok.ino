@@ -57,9 +57,12 @@ int gagalBeruntun = 0;
 int batasGagalAlarm = 2; // Batas gagal beruntun untuk menyalakan alarm (dapat diatur 1..99 via Web / 1..20 via PB GPIO 33)
 String statusSaatIni = "STANDBY";
 
-// State Shift (SHIFT 1 / SHIFT 2 / SHIFT 3)
+// State Shift (SHIFT 1 / SHIFT 2 / SHIFT 3) beserta stempel tanggal sesi "YYYY-MM-DD|SHIFT X"
 String shiftAktif = "SHIFT 1";
 String shiftTerakhir = "";
+String sesiShiftAktif = "";
+String sesiShiftTerakhir = "";
+String sesiShiftTersimpanNVS = "";
 bool waktuTersinkron = false;
 
 // State jendela validasi (Trigger Mesin + Timeout)
@@ -115,6 +118,7 @@ bool perluSinkronOffline = false; // Menandai ada data counter yang terjadi saat
 // Deklarasi fungsi yang dipanggil di callback
 void setAlarm(bool aktif);
 void perbaruiAngkaLCD();
+void perbaruiHeaderShiftLCD();
 void perbaruiHeaderBoxGagalLCD();
 void perbaruiStatusBawah(String pesan, uint16_t warna);
 void tampilkanStatusStandby();
@@ -135,6 +139,10 @@ void simpanCounterNVS() {
   prefs.putInt("beruntun", gagalBeruntun);
   prefs.putInt("batas", batasGagalAlarm);
   prefs.putString("shift", shiftAktif);
+  if (sesiShiftAktif.length() > 0) {
+    prefs.putString("sesi", sesiShiftAktif);
+    sesiShiftTersimpanNVS = sesiShiftAktif;
+  }
   prefs.putBool("pending", perluSinkronOffline);
   prefs.end();
 }
@@ -146,19 +154,23 @@ void muatCounterNVS() {
   int savedBeruntun = prefs.getInt("beruntun", 0);
   int savedBatas = prefs.getInt("batas", 2);
   String savedShift = prefs.getString("shift", "");
+  String savedSesi = prefs.getString("sesi", "");
   bool savedPending = prefs.getBool("pending", false);
   prefs.end();
 
   batasGagalAlarm = constrain(savedBatas, 1, MAX_BATAS_WEB);
+  sesiShiftTersimpanNVS = savedSesi;
 
-  // Jika ESP32 menyala kembali di shift yang berbeda setelah mati lampu, mulai dari 0 untuk shift baru (batas alarm tetap dipertahankan)
-  if (waktuTersinkron && savedShift.length() > 0 && savedShift != shiftAktif) {
+  // Bandingkan SESI LENGKAP (Tanggal + Shift), bukan nama shift saja!
+  // Sehingga Shift 2 kemarin ("2026-12-07|SHIFT 2") != Shift 2 hari ini ("2026-12-08|SHIFT 2") -> otomatis reset ke 0!
+  if (waktuTersinkron && sesiShiftAktif.length() > 0 && savedSesi != sesiShiftAktif) {
     counterBerhasil = 0;
     counterGagal = 0;
     gagalBeruntun = 0;
     perluSinkronOffline = false;
+    sesiShiftTersimpanNVS = sesiShiftAktif;
     simpanCounterNVS();
-    Serial.println("[NVS] Shift berubah selama mati lampu -> Counter dimulai dari 0 untuk " + shiftAktif);
+    Serial.println("[NVS] Hari/Shift berubah (" + savedSesi + " -> " + sesiShiftAktif + ") -> Counter di-reset ke 0");
   } else {
     counterBerhasil = savedBerhasil;
     counterGagal = savedGagal;
@@ -167,12 +179,13 @@ void muatCounterNVS() {
     if (!waktuTersinkron && savedShift.length() > 0) {
       shiftAktif = savedShift;
     }
-    Serial.printf("[NVS] Data dipulihkan: Berhasil=%d, Gagal=%d, Beruntun=%d, Batas=%d, Shift=%s, PendingSync=%d\n",
-                  counterBerhasil, counterGagal, gagalBeruntun, batasGagalAlarm, shiftAktif.c_str(), perluSinkronOffline ? 1 : 0);
+    Serial.printf("[NVS] Data dipulihkan: Berhasil=%d, Gagal=%d, Beruntun=%d, Batas=%d, Sesi=%s, PendingSync=%d\n",
+                  counterBerhasil, counterGagal, gagalBeruntun, batasGagalAlarm,
+                  (savedSesi.length() > 0 ? savedSesi : shiftAktif).c_str(), perluSinkronOffline ? 1 : 0);
   }
 }
 
-// ================= PENENTUAN SHIFT BERDASARKAN JAM WIB =================
+// ================= PENENTUAN SHIFT & STEMPEL TANGGAL SESI BERDASARKAN JAM WIB =================
 String deteksiShiftWIB(int jam) {
   if (jam >= 7 && jam < 15) {
     return "SHIFT 1";
@@ -183,7 +196,19 @@ String deteksiShiftWIB(int jam) {
   }
 }
 
-void sinkronkanWaktuNTP() {
+String buatSesiShiftWIB(struct tm &timeinfoWIB) {
+  // WIB = UTC+7 -> hari operasional pabrik (mulai 07:00 WIB) sama persis dengan tanggal UTC (gmtime),
+  // sehingga Shift 3 (23:00-07:00) lintas tengah malam tetap dalam tanggal sesi yang sama.
+  time_t nowEpoch = time(nullptr);
+  struct tm utcInfo;
+  gmtime_r(&nowEpoch, &utcInfo);
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%04d-%02d-%02d",
+           utcInfo.tm_year + 1900, utcInfo.tm_mon + 1, utcInfo.tm_mday);
+  return String(buf) + "|" + deteksiShiftWIB(timeinfoWIB.tm_hour);
+}
+
+void sinkronkanWaktuNTP(bool cekResetSetelahOffline = false) {
   if (WiFi.status() != WL_CONNECTED) return;
 
   configTime(gmtOffset_sec, daylightOffset_sec, ntpServer);
@@ -197,8 +222,33 @@ void sinkronkanWaktuNTP() {
     waktuTersinkron = true;
     shiftAktif = deteksiShiftWIB(timeinfo.tm_hour);
     shiftTerakhir = shiftAktif;
+    sesiShiftAktif = buatSesiShiftWIB(timeinfo);
+    sesiShiftTerakhir = sesiShiftAktif;
     Serial.printf("[NTP] Waktu WIB tersinkron: %02d:%02d:%02d | %s\n",
-                  timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec, shiftAktif.c_str());
+                  timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec, sesiShiftAktif.c_str());
+
+    // Jika tadi ESP32 menyala dalam mode offline lalu WiFi baru tersambung dan ternyata sudah ganti hari/shift,
+    // reset counter lama SEBELUM terhubung & mengirim heartbeat ke web!
+    if (cekResetSetelahOffline && sesiShiftTersimpanNVS != sesiShiftAktif) {
+      counterBerhasil = 0;
+      counterGagal = 0;
+      gagalBeruntun = 0;
+      windowAktif = false;
+      perluSinkronOffline = false;
+      statusSaatIni = "STANDBY";
+      setAlarm(false);
+      sesiShiftTersimpanNVS = sesiShiftAktif;
+      simpanCounterNVS();
+      if (!modeSettingBatas) {
+        perbaruiHeaderShiftLCD();
+        perbaruiAngkaLCD();
+        perbaruiStatusBawah("GANTI " + shiftAktif + " - RESET", WARNA_CYAN);
+        resetMessageUntil = millis() + 2000;
+      }
+      Serial.println("[NTP SYNC] Sesi berubah saat offline (" + sesiShiftAktif + ") -> Counter lama di-reset ke 0 sebelum online!");
+    } else if (cekResetSetelahOffline && !modeSettingBatas) {
+      perbaruiHeaderShiftLCD();
+    }
   } else {
     waktuTersinkron = false;
     Serial.println("[NTP] Gagal sinkron waktu saat awal, akan dicoba ulang otomatis.");
@@ -371,7 +421,10 @@ void handleMQTT() {
   }
 
   if (!waktuTersinkron) {
-    sinkronkanWaktuNTP();
+    sinkronkanWaktuNTP(true);
+    if (!waktuTersinkron) {
+      return; // Tunggu waktu NTP valid dulu agar counter sesi kemarin tidak terkirim ke web sebelum dicek
+    }
   }
 
   if (!client.connected()) {
@@ -624,22 +677,28 @@ void handlePergantianShift(unsigned long now) {
 
   waktuTersinkron = true;
   String shiftTerdeteksi = deteksiShiftWIB(timeinfo.tm_hour);
+  String sesiTerdeteksi = buatSesiShiftWIB(timeinfo);
 
-  if (shiftTerakhir == "") {
+  if (sesiShiftTerakhir == "") {
     shiftTerakhir = shiftTerdeteksi;
     shiftAktif = shiftTerdeteksi;
+    sesiShiftAktif = sesiTerdeteksi;
+    sesiShiftTerakhir = sesiTerdeteksi;
     perbaruiHeaderShiftLCD();
     return;
   }
 
-  if (shiftTerdeteksi != shiftTerakhir) {
+  if (sesiTerdeteksi != sesiShiftTerakhir) {
     shiftAktif = shiftTerdeteksi;
     shiftTerakhir = shiftTerdeteksi;
+    sesiShiftAktif = sesiTerdeteksi;
+    sesiShiftTerakhir = sesiTerdeteksi;
 
     counterBerhasil = 0;
     counterGagal = 0;
     gagalBeruntun = 0;
     windowAktif = false;
+    perluSinkronOffline = false;
     statusSaatIni = "STANDBY";
 
     setAlarm(false);
@@ -649,7 +708,7 @@ void handlePergantianShift(unsigned long now) {
     perbaruiStatusBawah("GANTI " + shiftAktif + " - RESET", WARNA_CYAN);
     kirimEventSiklus("AUTO RESET SHIFT");
     resetMessageUntil = now + 2000;
-    Serial.println("[SHIFT] Pergantian shift terdeteksi -> " + shiftAktif + " (counter di-reset otomatis)");
+    Serial.println("[SHIFT] Pergantian sesi shift terdeteksi -> " + sesiShiftAktif + " (counter di-reset otomatis)");
   }
 }
 
